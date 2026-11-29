@@ -147,6 +147,61 @@ class Command(BaseCommand):
                 if email_low:
                     user_cache[email_low] = crm_u
 
+        # Infer Firebase UID -> email mapping from action/lead co-occurrence
+        # (TeleCRM /team/members returns email, while TeleCRMAction.employeeid is a 28-char Firebase UID)
+        co: Dict[str, Counter] = defaultdict(Counter)
+        sample_qs = (
+            TeleCRMAction.objects
+            .filter(type__in=("OUTGOING_CALL", "INCOMING_CALL", "USER_NOTE", "TASK_CREATION_ACTION"))
+            .exclude(employee_uid="")
+            .exclude(employee_uid__startswith="__")
+            .values_list("employee_uid", "lead__raw")[:100000]
+        )
+        for emp_uid, lead_raw in sample_qs:
+            if not emp_uid or "@" in emp_uid or emp_uid in user_cache:
+                continue
+            if isinstance(lead_raw, dict):
+                lead_emp = str(lead_raw.get("employeeid") or "").strip().lower()
+                if "@" in lead_emp:
+                    co[emp_uid][lead_emp] += 1
+
+        inferred_pairs: List[Tuple[int, str, str]] = []
+        for fb_uid, cnts in co.items():
+            best_email, best_cnt = cnts.most_common(1)[0]
+            inferred_pairs.append((best_cnt, fb_uid, best_email))
+        inferred_pairs.sort(reverse=True)
+
+        assigned_emails: Set[str] = set()
+        fb_linked = 0
+        for best_cnt, fb_uid, best_email in inferred_pairs:
+            # Prefer 1-to-1 email assignment; fall back to best_email if all alternatives are taken
+            chosen_email = best_email
+            if chosen_email in assigned_emails:
+                for cand_email, _ in co[fb_uid].most_common():
+                    if cand_email not in assigned_emails:
+                        chosen_email = cand_email
+                        break
+            assigned_emails.add(chosen_email)
+
+            crm_u = user_cache.get(chosen_email)
+            if crm_u is None and not dry_run:
+                crm_u = get_or_create_inactive_telecrm_user(email=chosen_email)
+                if crm_u:
+                    user_cache[chosen_email] = crm_u
+            if crm_u is not None:
+                user_cache[fb_uid] = crm_u
+                fb_linked += 1
+                if not dry_run:
+                    TeleCRMUser.objects.get_or_create(
+                        uid=fb_uid,
+                        defaults={"email": chosen_email, "name": crm_u.get_full_name() or chosen_email, "crm_user": crm_u},
+                    )
+            elif dry_run and chosen_email:
+                # In dry_run, track that this fb_uid has a known email target (not unknown fallback)
+                user_cache[fb_uid] = existing_by_email.get(chosen_email) or sys_user or True
+                fb_linked += 1
+
+        stats["fb_uid_linked"] = fb_linked
         return user_cache, sys_user, stats
 
     def _resolve_actor(self, emp_uid: str, user_cache: Dict[str, Any]) -> Any:
@@ -198,7 +253,8 @@ class Command(BaseCommand):
         user_cache, sys_user, user_stats = self._build_user_cache(dry_run=dry_run)
         self.stdout.write(
             f"Users: total_tc={user_stats['total_tc_users']} | linked_existing={user_stats['linked_existing']} "
-            f"| created_inactive={user_stats['created_inactive']} | vendor_system={user_stats['vendor_system']}"
+            f"| created_inactive={user_stats['created_inactive']} | vendor_system={user_stats['vendor_system']} "
+            f"| fb_uid_linked={user_stats.get('fb_uid_linked', 0)}"
         )
 
         # Preload completed task IDs from CALL_FOLLOWUP_COMPLETION_ACTION
