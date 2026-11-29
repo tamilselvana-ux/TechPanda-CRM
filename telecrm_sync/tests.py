@@ -1139,6 +1139,65 @@ class TeleCRMSyncCommandTests(TestCase):
         self.assertEqual(FollowUp.objects.filter(lead=lead, status=FollowUpStatus.PENDING).count(), 1)
         self.assertIn("FollowUp states", out.getvalue())
 
+    def test_remap_preserves_2026_11_24_timestamps_and_leaderboard_counts_call(self):
+        from io import StringIO
+        from zoneinfo import ZoneInfo
+        from django.core.management import call_command
+        from reports.services.metrics import calculate_total_stats, get_period_bounds
+
+        ist = ZoneInfo("Asia/Kolkata")
+        dt_nov24 = datetime(2026, 11, 24, 14, 30, 0, tzinfo=ist)
+        ms_nov24 = int(dt_nov24.timestamp() * 1000)
+
+        admin = User.objects.create_user(
+            username="admin_lb_24", email="admin_lb_24@itechpanda.com", password="pw", role=UserRole.ADMIN
+        )
+        caller = User.objects.create_user(
+            username="caller_lb_24", email="caller_lb_24@itechpanda.com", password="pw", role=UserRole.TELECALLER
+        )
+        TeleCRMUser.objects.create(uid="uid_lb_24", email="caller_lb_24@itechpanda.com", name="Caller 24", crm_user=caller)
+        lead = Lead.objects.create(name="Nov 24 Lead", phone="9876543244")
+        tc_lead = TeleCRMLead.objects.create(telecrm_id="tc_nov24_1", phone="9876543244", crm_lead=lead)
+
+        TeleCRMAction.objects.create(
+            telecrm_id="call_nov24_1",
+            lead=tc_lead,
+            type="OUTGOING_CALL",
+            occurred_at=dt_nov24,
+            employee_uid="uid_lb_24",
+            mapped_ok=False,
+            raw={"id": "call_nov24_1", "type": "OUTGOING_CALL", "creationTimestamp": ms_nov24, "duration": 95, "feedback": "CONNECTED", "employeeid": "uid_lb_24"},
+        )
+
+        out = StringIO()
+        call_command("telecrm_remap_actions", "--types", "calls", "--batch", "5000", stdout=out)
+
+        ch = CallHistory.objects.get(telecrm_action_id="call_nov24_1")
+        self.assertEqual(ch.call_started_at.astimezone(ist).date().isoformat(), "2026-11-24")
+        self.assertEqual(ch.created_at.astimezone(ist).date().isoformat(), "2026-11-24")
+
+        bounds = get_period_bounds(period_type="day", date_str="2026-11-24")
+        stats = calculate_total_stats(admin, bounds["start_dt"], bounds["end_dt"])
+        self.assertGreaterEqual(stats["calls"], 1)
+
+    @patch("telecrm_sync.management.commands.telecrm_sync.TeleCRMClient")
+    def test_sync_skips_while_remap_holds_synclock(self, mock_client_cls):
+        from io import StringIO
+        from django.core.management import call_command
+        from django.test import override_settings
+        from .models import SyncLock
+
+        acquired, _ = SyncLock.acquire(holder="remap", ttl_hours=6)
+        self.assertTrue(acquired)
+        try:
+            out = StringIO()
+            with override_settings(TELECRM_SYNC_ENABLED=True):
+                call_command("telecrm_sync", "--force", stdout=out)
+            self.assertIn("holds SyncLock", out.getvalue())
+            mock_client_cls.assert_not_called()
+        finally:
+            SyncLock.release(holder="remap")
+
 
 class TeleCRMPhase5UITests(TestCase):
     """

@@ -75,10 +75,14 @@ class Command(BaseCommand):
         window_minutes_override: Optional[int] = options["window_minutes"]
         max_pages: int = max(1, options.get("max_pages") or 5)
 
-        # 0. Never run telecrm_sync while telecrm_import holds the DB lock
-        if SyncLock.is_held(holder="import") or TeleCRMSyncRun.objects.filter(kind="import", status="RUNNING").exists():
+        # 0. Never run telecrm_sync while telecrm_import or telecrm_remap_actions holds the DB lock
+        if (
+            SyncLock.is_held(holder="import")
+            or SyncLock.is_held(holder="remap")
+            or TeleCRMSyncRun.objects.filter(kind="import", status="RUNNING").exists()
+        ):
             self.stdout.write(
-                "Notice: telecrm_import holds SyncLock / is currently running. Exiting cleanly without running sync."
+                "Notice: telecrm_import/telecrm_remap_actions holds SyncLock / is currently running. Exiting cleanly without running sync."
             )
             return
 

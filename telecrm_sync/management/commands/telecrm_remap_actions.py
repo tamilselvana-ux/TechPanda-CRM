@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import time
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from django.contrib.auth import get_user_model
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from activities.models import Activity
@@ -22,7 +23,28 @@ from telecrm_sync.mapper import (
     resolve_crm_status,
     suppress_sync_side_effects,
 )
-from telecrm_sync.models import TeleCRMAction, TeleCRMUser
+from telecrm_sync.models import SyncLock, TeleCRMAction, TeleCRMUser
+
+
+@contextmanager
+def _preserve_auto_timestamps(*model_classes):
+    """
+    Temporarily disables auto_now / auto_now_add on the given models so bulk_create
+    inserts the original TeleCRM timestamps instead of now().
+    """
+    saved = []
+    for cls in model_classes:
+        for field in cls._meta.concrete_fields:
+            if getattr(field, "auto_now_add", False) or getattr(field, "auto_now", False):
+                saved.append((field, field.auto_now_add, field.auto_now))
+                field.auto_now_add = False
+                field.auto_now = False
+    try:
+        yield
+    finally:
+        for field, orig_add, orig_now in saved:
+            field.auto_now_add = orig_add
+            field.auto_now = orig_now
 
 User = get_user_model()
 
@@ -150,7 +172,18 @@ class Command(BaseCommand):
         self.stdout.write(f"=== telecrm_remap_actions [{mode}] | types={','.join(selected_groups)} | batch={batch_size} ===")
 
         with suppress_sync_side_effects():
-            self._run_remap(selected_groups, action_types, type_to_group, batch_size, dry_run, t0, mode)
+            if not dry_run:
+                acquired, current_lock = SyncLock.acquire(holder="remap", ttl_hours=6)
+                if not acquired:
+                    raise CommandError(
+                        f"Cannot start telecrm_remap_actions: SyncLock is currently held by {current_lock.holder} "
+                        f"(run_id={current_lock.run_id})."
+                    )
+            try:
+                self._run_remap(selected_groups, action_types, type_to_group, batch_size, dry_run, t0, mode)
+            finally:
+                if not dry_run:
+                    SyncLock.release(holder="remap")
 
     def _run_remap(
         self,
@@ -250,19 +283,22 @@ class Command(BaseCommand):
                         conv_by_phone[c.phone_number] = c
                     missing_phones = [p for p in wa_phones if p not in conv_by_phone]
                     if missing_phones and not dry_run:
-                        Conversation.objects.bulk_create(
-                            [
-                                Conversation(
-                                    phone_number=p,
-                                    customer_name=wa_phones[p][0],
-                                    last_message=wa_phones[p][1],
-                                    last_message_time=wa_phones[p][2],
-                                    unread_count=0,
-                                )
-                                for p in missing_phones
-                            ],
-                            ignore_conflicts=True,
-                        )
+                        with _preserve_auto_timestamps(Conversation):
+                            Conversation.objects.bulk_create(
+                                [
+                                    Conversation(
+                                        phone_number=p,
+                                        customer_name=wa_phones[p][0],
+                                        last_message=wa_phones[p][1],
+                                        last_message_time=wa_phones[p][2],
+                                        unread_count=0,
+                                        created_at=wa_phones[p][2],
+                                        updated_at=wa_phones[p][2],
+                                    )
+                                    for p in missing_phones
+                                ],
+                                ignore_conflicts=True,
+                            )
                         for c in Conversation.objects.filter(phone_number__in=missing_phones):
                             conv_by_phone[c.phone_number] = c
 
@@ -372,6 +408,8 @@ class Command(BaseCommand):
                             recording_url="",
                             telecrm_recording_path=rec_path[:500],
                             telecrm_action_id=aid,
+                            created_at=occurred_dt,
+                            updated_at=occurred_dt,
                         )
                     )
                     counts["calls"]["created"] += 1
@@ -421,6 +459,8 @@ class Command(BaseCommand):
                             follow_up_time=fu_time,
                             status=fu_status,
                             notes=fu_notes,
+                            created_at=occurred_dt,
+                            updated_at=occurred_dt,
                         )
                     )
                     counts["tasks"]["created"] += 1
@@ -481,6 +521,7 @@ class Command(BaseCommand):
                             whatsapp_message_id=msg_id_tag,
                             status="read",
                             timestamp=occurred_dt,
+                            created_at=occurred_dt,
                         )
                     )
                     counts["whatsapp"]["created"] += 1
@@ -508,22 +549,17 @@ class Command(BaseCommand):
                     mark_ids_by_obj_type["LeadStatusHistory"].append(a.id)
 
             if not dry_run:
-                if calls_to_create:
-                    CallHistory.objects.bulk_create(calls_to_create, batch_size=1000, ignore_conflicts=True)
-                if tasks_to_create:
-                    FollowUp.objects.bulk_create(tasks_to_create, batch_size=1000, ignore_conflicts=True)
-                if notes_to_create:
-                    Activity.objects.bulk_create(notes_to_create, batch_size=1000, ignore_conflicts=True)
-                if msgs_to_create:
-                    Message.objects.bulk_create(msgs_to_create, batch_size=1000, ignore_conflicts=True)
-                if statuses_to_create:
-                    ca_field = LeadStatusHistory._meta.get_field("created_at")
-                    prev_auto_now_add = ca_field.auto_now_add
-                    ca_field.auto_now_add = False
-                    try:
+                with _preserve_auto_timestamps(CallHistory, FollowUp, Activity, Message, LeadStatusHistory):
+                    if calls_to_create:
+                        CallHistory.objects.bulk_create(calls_to_create, batch_size=1000, ignore_conflicts=True)
+                    if tasks_to_create:
+                        FollowUp.objects.bulk_create(tasks_to_create, batch_size=1000, ignore_conflicts=True)
+                    if notes_to_create:
+                        Activity.objects.bulk_create(notes_to_create, batch_size=1000, ignore_conflicts=True)
+                    if msgs_to_create:
+                        Message.objects.bulk_create(msgs_to_create, batch_size=1000, ignore_conflicts=True)
+                    if statuses_to_create:
                         LeadStatusHistory.objects.bulk_create(statuses_to_create, batch_size=1000)
-                    finally:
-                        ca_field.auto_now_add = prev_auto_now_add
 
                 for obj_type, ids in mark_ids_by_obj_type.items():
                     if ids:
