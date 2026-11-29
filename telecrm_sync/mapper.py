@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 import re
 import threading
@@ -1519,6 +1521,7 @@ def ingest_lead_actions(
                                 "customer_name": lead.name or f"Lead {phone_to_use}",
                                 "last_message": msg_text[:255],
                                 "last_message_time": occurred_dt,
+                                "unread_count": 0,
                             }
                         )
 
@@ -1559,10 +1562,13 @@ def ingest_lead_actions(
                     fu_user = resolve_telecrm_user(assignee_uid, user_cache) or actor_user
                     t_status = str(action.get("taskStatus") or "").upper()
                     today_d = timezone.localdate()
+                    cutoff_30d = today_d - timedelta(days=30)
                     if "COMPLETE" in t_status or "DONE" in t_status:
                         fu_status = FollowUpStatus.COMPLETED
                     elif "CANCEL" in t_status:
                         fu_status = FollowUpStatus.CANCELLED
+                    elif fu_date < cutoff_30d:
+                        fu_status = FollowUpStatus.COMPLETED
                     elif fu_date < today_d:
                         fu_status = FollowUpStatus.OVERDUE
                     else:

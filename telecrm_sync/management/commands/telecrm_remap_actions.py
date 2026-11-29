@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 import time
-from collections import defaultdict
-from datetime import datetime, timezone as dt_timezone
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from django.contrib.auth import get_user_model
@@ -18,6 +20,7 @@ from telecrm_sync.mapper import (
     get_or_create_telecrm_system_user,
     ms_to_datetime,
     resolve_crm_status,
+    suppress_sync_side_effects,
 )
 from telecrm_sync.models import TeleCRMAction, TeleCRMUser
 
@@ -146,17 +149,43 @@ class Command(BaseCommand):
         mode = "DRY RUN" if dry_run else "APPLY"
         self.stdout.write(f"=== telecrm_remap_actions [{mode}] | types={','.join(selected_groups)} | batch={batch_size} ===")
 
+        with suppress_sync_side_effects():
+            self._run_remap(selected_groups, action_types, type_to_group, batch_size, dry_run, t0, mode)
+
+    def _run_remap(
+        self,
+        selected_groups: List[str],
+        action_types: List[str],
+        type_to_group: Dict[str, str],
+        batch_size: int,
+        dry_run: bool,
+        t0: float,
+        mode: str,
+    ) -> None:
         user_cache, sys_user, user_stats = self._build_user_cache(dry_run=dry_run)
         self.stdout.write(
             f"Users: total_tc={user_stats['total_tc_users']} | linked_existing={user_stats['linked_existing']} "
             f"| created_inactive={user_stats['created_inactive']} | vendor_system={user_stats['vendor_system']}"
         )
 
+        # Preload completed task IDs from CALL_FOLLOWUP_COMPLETION_ACTION
+        completed_task_ids: Set[str] = set()
+        if "tasks" in selected_groups:
+            for raw_comp in TeleCRMAction.objects.filter(type="CALL_FOLLOWUP_COMPLETION_ACTION").values_list("raw", flat=True).iterator(chunk_size=5000):
+                if isinstance(raw_comp, dict):
+                    tid = str(raw_comp.get("taskid") or raw_comp.get("taskId") or "").strip()
+                    if tid:
+                        completed_task_ids.add(tid)
+            self.stdout.write(f"Preloaded completed task IDs (CALL_FOLLOWUP_COMPLETION_ACTION): {len(completed_task_ids):,}")
+
         # Report total counts in TeleCRMAction per group
         counts: Dict[str, Dict[str, int]] = {
             g: {"total": 0, "created": 0, "already_mapped": 0, "deduped": 0, "no_crm_lead": 0, "fallback_caller": 0}
             for g in selected_groups
         }
+        task_state_counts: Counter = Counter()
+        today_d = timezone.localdate()
+        cutoff_30d = today_d - timedelta(days=30)
 
         base_qs = TeleCRMAction.objects.filter(type__in=action_types).order_by("id")
         total_rows = base_qs.count()
@@ -228,6 +257,7 @@ class Command(BaseCommand):
                                     customer_name=wa_phones[p][0],
                                     last_message=wa_phones[p][1],
                                     last_message_time=wa_phones[p][2],
+                                    unread_count=0,
                                 )
                                 for p in missing_phones
                             ],
@@ -357,12 +387,15 @@ class Command(BaseCommand):
                     fu_time = local_dl.time().replace(microsecond=0)
                     assignee_uid = str(raw.get("taskAssignee") or emp_uid or "").strip()
                     fu_user = self._resolve_actor(assignee_uid, user_cache) or actor_user
+                    t_id = str(raw.get("taskid") or a.telecrm_id).strip()
                     t_status = str(raw.get("taskStatus") or "").upper()
-                    today_d = timezone.localdate()
-                    if "COMPLETE" in t_status or "DONE" in t_status:
+                    if t_id in completed_task_ids or "COMPLETE" in t_status or "DONE" in t_status:
                         fu_status = FollowUpStatus.COMPLETED
                     elif "CANCEL" in t_status:
                         fu_status = FollowUpStatus.CANCELLED
+                    elif fu_date < cutoff_30d:
+                        # Older than 30 days: historical closed record only
+                        fu_status = FollowUpStatus.COMPLETED
                     elif fu_date < today_d:
                         fu_status = FollowUpStatus.OVERDUE
                     else:
@@ -370,7 +403,6 @@ class Command(BaseCommand):
 
                     t_name = str(raw.get("taskName") or "").strip()
                     t_type = str(raw.get("taskType") or "").strip()
-                    t_id = str(raw.get("taskid") or a.telecrm_id).strip()
                     fu_notes = f"[TeleCRM Task {t_id}] {t_name} ({t_type})".strip()
                     key = (crm_lead.id, fu_date, fu_notes[:120])
                     if key in existing_task_keys:
@@ -379,6 +411,7 @@ class Command(BaseCommand):
                         continue
                     existing_task_keys.add(key)
 
+                    task_state_counts[fu_status] += 1
                     tasks_to_create.append(
                         FollowUp(
                             lead_id=crm_lead.id,
@@ -521,3 +554,5 @@ class Command(BaseCommand):
                 f"already_mapped={c['already_mapped']:,} | deduped={c['deduped']:,} | "
                 f"no_crm_lead={c['no_crm_lead']:,} | fallback_caller={c['fallback_caller']:,}"
             )
+        if "tasks" in selected_groups and task_state_counts:
+            self.stdout.write(f"  FollowUp states ({'would_create' if dry_run else 'created'}): {dict(task_state_counts)}")
