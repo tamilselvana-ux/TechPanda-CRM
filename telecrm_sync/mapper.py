@@ -1,4 +1,5 @@
 import logging
+import re
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone as dt_timezone
@@ -346,7 +347,75 @@ def get_or_create_telecrm_system_user() -> User:
             "role": UserRole.TELECALLER,
         }
     )
+    if created:
+        u.set_unusable_password()
+        u.save(update_fields=["password"])
     return u
+
+
+def _infer_telecrm_user_role(role_hint: str = "", name: str = "") -> str:
+    low = f"{role_hint} {name}".lower()
+    if "admin" in low:
+        return UserRole.ADMIN
+    if "manager" in low or "counselor" in low or "counsellor" in low:
+        return UserRole.COUNSELOR
+    return UserRole.TELECALLER
+
+
+def _infer_telecrm_user_branch(name: str = "", team_name: str = "") -> Optional[Branch]:
+    text = f"{name} {team_name}".lower()
+    for token in ("anna nagar", "velachery", "tambaram", "porur", "coimbatore", "sholinganallur", "t. nagar", "t nagar", "tnagar", "_an", "_vel", "_tm", "_pr", "_cmb", "_omr", "_tn"):
+        if token in text:
+            b = resolve_branch_from_text(token.lstrip("_"))
+            if b:
+                return b
+    return None
+
+
+def get_or_create_inactive_telecrm_user(
+    email: str,
+    name: str = "",
+    role_hint: str = "",
+    team_name: str = "",
+) -> Optional[User]:
+    """
+    Finds an existing User by email (case-insensitive), routes @telecrm.in vendor
+    emails to 'TeleCRM System', or creates an inactive User (is_active=False,
+    unusable password) so every TeleCRM employee maps to a CRM user.
+    """
+    clean_email = str(email or "").strip().lower()
+    if not clean_email or "@" not in clean_email:
+        return None
+    if clean_email in VENDOR_SUPPORT_EMAILS or clean_email.endswith("@telecrm.in") or "telecrm.in" in clean_email:
+        return get_or_create_telecrm_system_user()
+
+    existing = User.objects.filter(email__iexact=clean_email).first()
+    if existing:
+        return existing
+
+    base_uname = re.sub(r"[^a-zA-Z0-9._-]", "_", clean_email.split("@")[0])[:120] or "telecrm_user"
+    uname = base_uname
+    suffix = 1
+    while User.objects.filter(username__iexact=uname).exists():
+        uname = f"{base_uname[:110]}_{suffix}"
+        suffix += 1
+
+    parts = [p for p in str(name or "").strip().split() if p]
+    first_name = parts[0][:150] if parts else base_uname[:150]
+    last_name = " ".join(parts[1:])[:150] if len(parts) > 1 else ""
+
+    user = User(
+        username=uname,
+        email=clean_email,
+        first_name=first_name,
+        last_name=last_name,
+        role=_infer_telecrm_user_role(role_hint, name),
+        branch=_infer_telecrm_user_branch(name, team_name),
+        is_active=False,
+    )
+    user.set_unusable_password()
+    user.save()
+    return user
 
 
 def parse_telecrm_phone(raw_phone: Any, telecrm_id: str = "") -> Tuple[str, Optional[str], bool]:
@@ -417,27 +486,38 @@ def resolve_telecrm_user(
     if mapping and mapping.crm_user:
         matched_user = mapping.crm_user
     elif mapping and mapping.email:
-        m_email_low = mapping.email.strip().lower()
-        if m_email_low in VENDOR_SUPPORT_EMAILS or "telecrm.in" in m_email_low:
-            matched_user = get_or_create_telecrm_system_user()
-        else:
-            matched_user = User.objects.filter(email__iexact=mapping.email).first()
+        matched_user = get_or_create_inactive_telecrm_user(mapping.email, name=mapping.name)
         if matched_user:
             mapping.crm_user = matched_user
             mapping.save(update_fields=["crm_user"])
 
     # 2. Check if raw_id is an email address directly
     if not matched_user and "@" in raw_id:
-        matched_user = User.objects.filter(email__iexact=raw_id).first()
+        matched_user = get_or_create_inactive_telecrm_user(raw_id)
 
     # 3. Check by username
     if not matched_user:
         matched_user = User.objects.filter(username__iexact=raw_id).first()
 
-    if user_cache is not None:
+    if user_cache is not None and matched_user is not None:
         user_cache[raw_id] = matched_user
 
     return matched_user
+
+
+def resolve_call_actor(
+    employee_uid_or_email: Any,
+    user_cache: Optional[Dict[str, Optional[User]]] = None
+) -> Tuple[User, bool]:
+    """
+    Resolves a call's TeleCRM employee to a CRM User. Never returns None:
+    falls back to 'TeleCRM System' user so calls are never skipped.
+    Returns (user, used_fallback).
+    """
+    user = resolve_telecrm_user(employee_uid_or_email, user_cache)
+    if user is not None:
+        return user, False
+    return get_or_create_telecrm_system_user(), True
 
 
 def resolve_branch_from_text(
@@ -1216,8 +1296,9 @@ def ingest_lead_actions(
         if not action_id:
             continue
 
-        # Idempotency check: Skip if already mapped
-        if TeleCRMAction.objects.filter(telecrm_id=action_id).exists():
+        # Idempotency check: Skip ONLY if already mapped into CRM (Step 2 saves rows with mapped_ok=False)
+        existing_action = TeleCRMAction.objects.filter(telecrm_id=action_id).first()
+        if existing_action and existing_action.mapped_ok:
             continue
 
         a_type = str(action.get("type") or "UNKNOWN").upper()
@@ -1235,69 +1316,84 @@ def ingest_lead_actions(
             with transaction.atomic():
                 if a_type in ("OUTGOING_CALL", "INCOMING_CALL", "MISSED_CALL"):
                     # ================= CALL DEDUPLICATION =================
-                    duration_sec = int(action.get("duration") or 0)
-                    feedback = str(action.get("feedback") or "").upper()
-                    note_str = str(action.get("note") or "")
-
-                    # Check for Call Sync app deduplication: same lead, within +/- 60s, matching duration (+/- 5s)
-                    start_min = occurred_dt.timestamp() - 60
-                    start_max = occurred_dt.timestamp() + 60
-                    dt_min = datetime.fromtimestamp(start_min, tz=dt_timezone.utc)
-                    dt_max = datetime.fromtimestamp(start_max, tz=dt_timezone.utc)
-
-                    matching_call = CallHistory.objects.filter(
-                        lead=lead,
-                        call_started_at__range=(dt_min, dt_max),
-                        duration__range=(max(0, duration_sec - 5), duration_sec + 5)
-                    ).first()
-
-                    if matching_call:
-                        # Retain existing Call Sync app record (it possesses recording)
+                    existing_by_aid = CallHistory.objects.filter(telecrm_action_id=action_id).first()
+                    if existing_by_aid:
                         crm_obj_type = "CallHistory"
-                        crm_obj_id = str(matching_call.id)
+                        crm_obj_id = str(existing_by_aid.id)
                         mapped_ok = True
                     else:
-                        # Determine call status and outcome
-                        c_status = CallStatus.COMPLETED
-                        if a_type == "MISSED_CALL" or feedback in ("NO_ANSWER", "MISSED", "NA"):
-                            c_status = CallStatus.NO_ANSWER
-                        elif feedback == "CONNECTED" or duration_sec > 0:
-                            c_status = CallStatus.CONNECTED
-                        elif feedback == "BUSY":
-                            c_status = CallStatus.BUSY
+                        duration_sec = int(action.get("duration") or 0)
+                        feedback = str(action.get("feedback") or "").upper()
+                        note_str = str(action.get("note") or "")
 
-                        c_outcome = CallOutcome.FOLLOW_UP_REQUIRED
-                        low_feedback = feedback.lower()
-                        low_note = note_str.lower()
-                        if a_type == "MISSED_CALL" or "rnr" in low_note or "rnr" in low_feedback or "no answer" in low_feedback or low_feedback == "na":
-                            c_outcome = CallOutcome.RNR
-                        elif "busy" in low_feedback or "busy" in low_note:
-                            c_outcome = CallOutcome.BUSY
-                        elif duration_sec >= 60 and c_status == CallStatus.CONNECTED:
-                            c_outcome = CallOutcome.INTERESTED
+                        # Check for Call Sync app deduplication: same lead, within +/- 60s, matching duration (+/- 5s)
+                        start_min = occurred_dt.timestamp() - 60
+                        start_max = occurred_dt.timestamp() + 60
+                        dt_min = datetime.fromtimestamp(start_min, tz=dt_timezone.utc)
+                        dt_max = datetime.fromtimestamp(start_max, tz=dt_timezone.utc)
 
-                        rec_path = ""
-                        rec_obj = action.get("callRecording")
-                        if isinstance(rec_obj, dict):
-                            rec_path = str(rec_obj.get("filePath") or rec_obj.get("url") or "")
-                        elif isinstance(rec_obj, str):
-                            rec_path = rec_obj
-
-                        ch = CallHistory.objects.create(
+                        matching_call = CallHistory.objects.filter(
                             lead=lead,
-                            caller=actor_user,
-                            telecaller=actor_user,
-                            call_started_at=occurred_dt,
-                            duration=duration_sec,
-                            call_status=c_status,
-                            call_outcome=c_outcome,
-                            notes=note_str or feedback,
-                            recording_url="",
-                            telecrm_recording_path=rec_path[:500],
-                        )
-                        crm_obj_type = "CallHistory"
-                        crm_obj_id = str(ch.id)
-                        mapped_ok = True
+                            call_started_at__range=(dt_min, dt_max),
+                            duration__range=(max(0, duration_sec - 5), duration_sec + 5)
+                        ).first()
+
+                        if matching_call:
+                            if not matching_call.telecrm_action_id:
+                                matching_call.telecrm_action_id = action_id
+                                matching_call.save(update_fields=["telecrm_action_id"])
+                            crm_obj_type = "CallHistory"
+                            crm_obj_id = str(matching_call.id)
+                            mapped_ok = True
+                        else:
+                            call_actor, used_fallback = resolve_call_actor(emp_uid, user_cache)
+                            # Determine call status and outcome
+                            c_status = CallStatus.COMPLETED
+                            if a_type == "MISSED_CALL" or feedback in ("NO_ANSWER", "MISSED", "NA"):
+                                c_status = CallStatus.NO_ANSWER
+                            elif feedback == "CONNECTED" or duration_sec > 0:
+                                c_status = CallStatus.CONNECTED
+                            elif feedback == "BUSY":
+                                c_status = CallStatus.BUSY
+
+                            c_outcome = CallOutcome.FOLLOW_UP_REQUIRED
+                            low_feedback = feedback.lower()
+                            low_note = note_str.lower()
+                            if a_type == "MISSED_CALL" or "rnr" in low_note or "rnr" in low_feedback or "no answer" in low_feedback or low_feedback == "na":
+                                c_outcome = CallOutcome.RNR
+                            elif "busy" in low_feedback or "busy" in low_note:
+                                c_outcome = CallOutcome.BUSY
+                            elif duration_sec >= 60 and c_status == CallStatus.CONNECTED:
+                                c_outcome = CallOutcome.INTERESTED
+
+                            rec_path = ""
+                            rec_obj = action.get("callRecording")
+                            if isinstance(rec_obj, dict):
+                                rec_path = str(rec_obj.get("filePath") or rec_obj.get("url") or "")
+                            elif isinstance(rec_obj, str):
+                                rec_path = rec_obj
+
+                            final_notes = note_str or feedback
+                            if used_fallback and emp_uid:
+                                emp_tag = f"[TeleCRM Employee: {emp_uid}]"
+                                final_notes = f"{final_notes} {emp_tag}".strip() if final_notes else emp_tag
+
+                            ch = CallHistory.objects.create(
+                                lead=lead,
+                                caller=call_actor,
+                                telecaller=call_actor,
+                                call_started_at=occurred_dt,
+                                duration=duration_sec,
+                                call_status=c_status,
+                                call_outcome=c_outcome,
+                                notes=final_notes,
+                                recording_url="",
+                                telecrm_recording_path=rec_path[:500],
+                                telecrm_action_id=action_id,
+                            )
+                            crm_obj_type = "CallHistory"
+                            crm_obj_id = str(ch.id)
+                            mapped_ok = True
 
                 elif a_type == "PAYMENT":
                     # ================= PAYMENT ACTIONS =================
@@ -1453,6 +1549,43 @@ def ingest_lead_actions(
                         crm_obj_id = str(msg.id)
                         mapped_ok = True
 
+                elif a_type == "TASK_CREATION_ACTION":
+                    # ================= TASK / FOLLOW-UP ACTIONS =================
+                    deadline_dt = ms_to_datetime(action.get("taskDeadlineTime")) or occurred_dt
+                    local_dl = timezone.localtime(deadline_dt) if timezone.is_aware(deadline_dt) else deadline_dt
+                    fu_date = local_dl.date()
+                    fu_time = local_dl.time().replace(microsecond=0)
+                    assignee_uid = str(action.get("taskAssignee") or emp_uid or "").strip()
+                    fu_user = resolve_telecrm_user(assignee_uid, user_cache) or actor_user
+                    t_status = str(action.get("taskStatus") or "").upper()
+                    today_d = timezone.localdate()
+                    if "COMPLETE" in t_status or "DONE" in t_status:
+                        fu_status = FollowUpStatus.COMPLETED
+                    elif "CANCEL" in t_status:
+                        fu_status = FollowUpStatus.CANCELLED
+                    elif fu_date < today_d:
+                        fu_status = FollowUpStatus.OVERDUE
+                    else:
+                        fu_status = FollowUpStatus.PENDING
+
+                    t_name = str(action.get("taskName") or "").strip()
+                    t_type = str(action.get("taskType") or "").strip()
+                    t_id = str(action.get("taskid") or action_id).strip()
+                    fu_notes = f"[TeleCRM Task {t_id}] {t_name} ({t_type})".strip()
+
+                    fu = FollowUp.objects.create(
+                        lead=lead,
+                        assigned_user=fu_user,
+                        telecaller=fu_user,
+                        follow_up_date=fu_date,
+                        follow_up_time=fu_time,
+                        status=fu_status,
+                        notes=fu_notes,
+                    )
+                    crm_obj_type = "FollowUp"
+                    crm_obj_id = str(fu.id)
+                    mapped_ok = True
+
                 else:
                     # Generic action mirror
                     mapped_ok = True
@@ -1462,18 +1595,25 @@ def ingest_lead_actions(
             error_msg = str(ex)
             mapped_ok = False
 
-        TeleCRMAction.objects.create(
-            telecrm_id=action_id,
-            lead=tc_lead,
-            type=a_type,
-            occurred_at=occurred_dt,
-            employee_uid=emp_uid,
-            raw=action,
-            crm_object_type=crm_obj_type,
-            crm_object_id=crm_obj_id,
-            mapped_ok=mapped_ok,
-            error=error_msg
-        )
+        if existing_action:
+            existing_action.crm_object_type = crm_obj_type
+            existing_action.crm_object_id = crm_obj_id
+            existing_action.mapped_ok = mapped_ok
+            existing_action.error = error_msg
+            existing_action.save(update_fields=["crm_object_type", "crm_object_id", "mapped_ok", "error"])
+        else:
+            TeleCRMAction.objects.create(
+                telecrm_id=action_id,
+                lead=tc_lead,
+                type=a_type,
+                occurred_at=occurred_dt,
+                employee_uid=emp_uid,
+                raw=action,
+                crm_object_type=crm_obj_type,
+                crm_object_id=crm_obj_id,
+                mapped_ok=mapped_ok,
+                error=error_msg
+            )
         if mapped_ok:
             new_action_count += 1
 
