@@ -280,6 +280,9 @@ class Lead(models.Model):
         max_length=50,
         blank=True,
         default='',
+        # db_default keeps a real DB-level DEFAULT '' so inserts from code that doesn't
+        # know this column (rolling deploys, other branches) don't fail with MySQL 1364.
+        db_default='',
         db_index=True,
         help_text="Designated Google Ads call extension / virtual receiving number"
     )

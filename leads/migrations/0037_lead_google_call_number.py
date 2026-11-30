@@ -15,6 +15,6 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='lead',
             name='google_call_number',
-            field=models.CharField(blank=True, db_index=True, default='', help_text='Designated Google Ads call extension / virtual receiving number', max_length=50),
+            field=models.CharField(blank=True, db_default='', db_index=True, default='', help_text='Designated Google Ads call extension / virtual receiving number', max_length=50),
         ),
     ]
