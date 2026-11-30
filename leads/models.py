@@ -407,6 +407,13 @@ class Lead(models.Model):
             })
 
     def save(self, *args, **kwargs):
+        # Centralized branch guard: Centralized (All Branches) is strictly an allocation scope, never a lead branch
+        if self.branch and 'centralized' in self.branch.name.lower():
+            if self.assigned_telecaller and self.assigned_telecaller.branch and 'centralized' not in self.assigned_telecaller.branch.name.lower():
+                self.branch = self.assigned_telecaller.branch
+            else:
+                self.branch = None
+
         if getattr(self, 'phone_invalid', False):
             self.normalized_phone = None
         elif self.phone and not str(self.phone).startswith('NoPhone-'):
@@ -426,6 +433,8 @@ class Lead(models.Model):
         if update_fields is not None:
             update_fields = set(update_fields)
             update_fields.add('normalized_phone')
+            if 'branch' in update_fields or (self.branch and 'centralized' in self.branch.name.lower()):
+                update_fields.add('branch')
             kwargs['update_fields'] = list(update_fields)
         super().save(*args, **kwargs)
 

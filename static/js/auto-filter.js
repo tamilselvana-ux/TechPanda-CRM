@@ -13,7 +13,7 @@
     if (!filterForms.length) return;
 
     filterForms.forEach(function (form) {
-      if (form._autoFilterInitialized) return;
+      if (form._autoFilterInitialized || form.classList.contains('no-auto-submit') || form.hasAttribute('data-no-auto-submit')) return;
       form._autoFilterInitialized = true;
 
       // 1. Ensure submit / filter buttons remain visible and styled for manual submission

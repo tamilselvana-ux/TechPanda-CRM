@@ -102,139 +102,413 @@ def webhook(request):
     return HttpResponse("OK")
 
 
-@login_required
-def lead_list(request):
-    """All Facebook leads with search, form/ad filters, branch/status filters, date range, and clickable KPIs."""
-    if not _can_manage(request.user):
-        raise PermissionDenied("Only Admin and Sales Head can view Facebook leads.")
+def _get_user_branch_restriction(user):
+    """
+    Returns (forced_branch_id, forced_branch_name, allowed_boolean).
+    Unrestricted roles (Admin, Superadmin, Sales Head, Marketing) return (None, None, True).
+    Branch-restricted roles (Branch Head, Counselor, Branch Admin) return (user.branch_id or -1, user.branch.name, True).
+    All other unauthenticated or unauthorized roles return (None, None, False).
+    """
+    if not user or not user.is_authenticated:
+        return None, None, False
+    if (
+        user.is_superuser or
+        getattr(user, 'is_admin_user', False) or
+        getattr(user, 'is_sales_head_user', False) or
+        getattr(user, 'is_marketing_user', False) or
+        getattr(user, 'role', '') in ('SUPERADMIN', 'ADMIN', 'SALES_HEAD', 'MARKETING')
+    ):
+        return None, None, True
+    role = getattr(user, 'role', '')
+    if (
+        role in ('BRANCH_HEAD', 'COUNSELOR', 'BRANCH_ADMIN') or
+        getattr(user, 'is_branch_head_user', False) is True or
+        getattr(user, 'is_counselor_user', False) is True or
+        getattr(user, 'is_branch_admin_user', False) is True
+    ):
+        b_id = getattr(user, 'branch_id', None)
+        b_name = user.branch.name if getattr(user, 'branch', None) else None
+        return (b_id if b_id is not None else -1), b_name, True
+    return None, None, False
+
+
+BRANCH_KEYWORDS = {
+    'Anna Nagar': [Q(form_name__icontains='anna nagar') | Q(form_name__icontains='annanagar')],
+    'Velachery': [Q(form_name__icontains='velachery')],
+    'T. Nagar': [Q(form_name__icontains='t nagar') | Q(form_name__icontains='t. nagar') | Q(form_name__icontains='t.nagar') | Q(form_name__icontains='tnagar')],
+    'Tambaram': [Q(form_name__icontains='tambaram')],
+    'Porur': [Q(form_name__icontains='porur')],
+    'Sholinganallur': [Q(form_name__icontains='sholinganallur') | Q(form_name__icontains='omr')],
+    'Coimbatore': [Q(form_name__icontains='coimbatore') | Q(form_name__icontains='cbe') | Q(form_name__icontains='covai')],
+}
+ANY_KEYWORD_Q = Q()
+for _ql in BRANCH_KEYWORDS.values():
+    for _q in _ql:
+        ANY_KEYWORD_Q |= _q
+
+PAGE_FALLBACKS = {
+    'Anna Nagar': Q(fb_page__branch__name__iexact='Anna Nagar') | Q(page_id='1160848877117619'),
+    'Velachery': Q(fb_page__branch__name__iexact='Velachery') | Q(page_id='1144622518744288'),
+    'Sholinganallur': Q(fb_page__branch__name__iexact='Sholinganallur') | Q(page_id='1193365737194548'),
+    'Tambaram': Q(fb_page__branch__name__iexact='Tambaram'),
+    'Porur': Q(fb_page__branch__name__iexact='Porur'),
+    'T. Nagar': Q(fb_page__branch__name__iexact='T. Nagar'),
+    'Coimbatore': Q(fb_page__branch__name__iexact='Coimbatore'),
+}
+NO_LEAD_BRANCH_Q = Q(lead__branch__isnull=True) | Q(lead__branch__name__icontains='centralized')
+
+
+def build_branch_q(branch_name):
+    """
+    Resolution order:
+    1. CRM lead branch (if present and not Centralized)
+    2. FORM NAME keyword (Anna Nagar, Velachery, T. Nagar, Tambaram, Porur, Sholinganallur, Coimbatore)
+    3. FacebookPage branch (or Page ID mapping)
+    4. No branch
+    """
+    if not branch_name or branch_name.lower() in ('none', 'no_branch', 'no branch', '-1'):
+        return (
+            NO_LEAD_BRANCH_Q &
+            ~ANY_KEYWORD_Q &
+            Q(fb_page__branch__isnull=True) &
+            ~Q(page_id__in=['1160848877117619', '1144622518744288', '1193365737194548'])
+        )
+    crm_branch_q = Q(lead__branch__name__iexact=branch_name) & ~Q(lead__branch__name__icontains='centralized')
+    kw_q = Q()
+    for q in BRANCH_KEYWORDS.get(branch_name, []):
+        kw_q |= q
+    page_q = PAGE_FALLBACKS.get(branch_name, Q(fb_page__branch__name__iexact=branch_name))
+    return crm_branch_q | (NO_LEAD_BRANCH_Q & (kw_q | (~ANY_KEYWORD_Q & page_q)))
+
+
+def get_meta_leads_qs(params, exclude_field=None, forced_branch_id=None, forced_branch_name=None):
+    from django.db.models import Q
     from branches.models import Branch
-    from leads.models import LeadStatus
 
-    q = request.GET.get("q", "").strip()
-    selected_form = request.GET.get("form", "").strip()
-    selected_ad = request.GET.get("ad", "").strip()
-    crm_filter = request.GET.get("crm", "").strip()
-    date_from = request.GET.get("date_from", "").strip()
-    date_to = request.GET.get("date_to", "").strip()
-    branch_id = request.GET.get("branch", "").strip()
-    status_filter = request.GET.get("status", "").strip()
+    q = (params.get("q") or "").strip()
+    platform = (params.get("platform") or "").strip().lower()
+    selected_form = (params.get("form") or "").strip()
+    selected_ad = (params.get("ad") or "").strip()
+    crm_filter = (params.get("crm") or "").strip()
+    date_from = (params.get("date_from") or "").strip()
+    date_to = (params.get("date_to") or "").strip()
+    status_filter = (params.get("status") or "").strip()
 
-    available_forms = list(
-        FacebookLead.objects.exclude(form_name__isnull=True).exclude(form_name="")
-        .values_list("form_name", flat=True).distinct().order_by("form_name")
+    # Resolve target branch name
+    target_branch_name = None
+    if forced_branch_name:
+        target_branch_name = forced_branch_name
+    elif forced_branch_id is not None:
+        b = Branch.objects.filter(id=forced_branch_id).first()
+        target_branch_name = b.name if b else None
+    else:
+        raw_branch = (params.get("branch") or "").strip()
+        if raw_branch in ('none', 'no_branch', 'no branch', '-1'):
+            target_branch_name = "No branch"
+        elif raw_branch.isdigit():
+            b = Branch.objects.filter(id=int(raw_branch)).first()
+            target_branch_name = b.name if b else None
+        elif raw_branch:
+            target_branch_name = raw_branch
+
+    leads = FacebookLead.objects.select_related(
+        "lead", "lead__assigned_telecaller", "lead__branch", "fb_page", "fb_page__branch"
     )
-    available_ads = list(
-        FacebookLead.objects.exclude(ad_name__isnull=True).exclude(ad_name="")
-        .values_list("ad_name", flat=True).distinct().order_by("ad_name")
-    )
 
-    leads = FacebookLead.objects.select_related("lead", "lead__assigned_telecaller", "lead__branch", "fb_page", "fb_page__branch")
-    base_qs = FacebookLead.objects.all()
+    # Branch filter
+    if target_branch_name and exclude_field != "branch":
+        leads = leads.filter(build_branch_q(target_branch_name))
+    elif (forced_branch_name or forced_branch_id is not None) and exclude_field == "branch":
+        bname = forced_branch_name or (Branch.objects.filter(id=forced_branch_id).values_list("name", flat=True).first() if forced_branch_id else None)
+        if bname:
+            leads = leads.filter(build_branch_q(bname))
 
-    if selected_form:
-        form_q = Q(form_name=selected_form) | Q(form_id=selected_form)
-        leads = leads.filter(form_q)
-        base_qs = base_qs.filter(form_q)
+    # Platform filter
+    if platform and exclude_field != "platform":
+        leads = leads.filter(platform=platform)
 
-    if selected_ad:
-        ad_q = Q(ad_name=selected_ad) | Q(ad_id=selected_ad)
-        leads = leads.filter(ad_q)
-        base_qs = base_qs.filter(ad_q)
+    # Form filter
+    if selected_form and exclude_field != "form":
+        leads = leads.filter(Q(form_name=selected_form) | Q(form_id=selected_form))
 
-    if date_from:
-        d_from_q = Q(created_on_facebook__date__gte=date_from) | (Q(created_on_facebook__isnull=True) & Q(received_at__date__gte=date_from))
-        leads = leads.filter(d_from_q)
-        base_qs = base_qs.filter(d_from_q)
+    # Ad filter
+    if selected_ad and exclude_field != "ad":
+        leads = leads.filter(Q(ad_name=selected_ad) | Q(ad_id=selected_ad))
 
-    if date_to:
-        d_to_q = Q(created_on_facebook__date__lte=date_to) | (Q(created_on_facebook__isnull=True) & Q(received_at__date__lte=date_to))
-        leads = leads.filter(d_to_q)
-        base_qs = base_qs.filter(d_to_q)
+    # Status filter
+    if status_filter and exclude_field != "status":
+        leads = leads.filter(lead__status=status_filter)
 
-    if branch_id and branch_id.isdigit():
-        b_id = int(branch_id)
-        b_q = Q(lead__branch_id=b_id) | Q(fb_page__branch_id=b_id)
-        leads = leads.filter(b_q)
-        base_qs = base_qs.filter(b_q)
+    # Date range
+    if date_from and exclude_field != "date":
+        leads = leads.filter(
+            Q(created_on_facebook__date__gte=date_from) |
+            (Q(created_on_facebook__isnull=True) & Q(received_at__date__gte=date_from))
+        )
+    if date_to and exclude_field != "date":
+        leads = leads.filter(
+            Q(created_on_facebook__date__lte=date_to) |
+            (Q(created_on_facebook__isnull=True) & Q(received_at__date__lte=date_to))
+        )
 
-    if status_filter:
-        s_q = Q(lead__status=status_filter)
-        leads = leads.filter(s_q)
-        base_qs = base_qs.filter(s_q)
-
+    # Search query
     if q:
         search_q = (
-            Q(full_name__icontains=q) | Q(phone__icontains=q) | Q(email__icontains=q)
-            | Q(form_name__icontains=q) | Q(ad_name__icontains=q) | Q(campaign_name__icontains=q)
+            Q(full_name__icontains=q) | Q(phone__icontains=q) | Q(email__icontains=q) |
+            Q(form_name__icontains=q) | Q(ad_name__icontains=q) | Q(campaign_name__icontains=q)
         )
         leads = leads.filter(search_q)
-        base_qs = base_qs.filter(search_q)
 
-    total_kpi = base_qs.count()
-    error_kpi = base_qs.filter(crm_result="error").count()
-
+    # CRM error filter
     if crm_filter == "error":
         leads = leads.filter(crm_result="error")
 
-    branches = Branch.objects.filter(status='Active').order_by('name')
+    return leads
+
+
+def build_faceted_filter_options(params, forced_branch_id=None, forced_branch_name=None):
+    from django.db.models import Count
+    from branches.models import Branch
+    from leads.models import LeadStatus
+
+    # 1. Platform options
+    platform_qs = get_meta_leads_qs(params, exclude_field="platform", forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name)
+    platform_rows = platform_qs.values("platform").annotate(count=Count("id")).order_by("-count")
+    plat_labels = {"facebook": "Facebook", "instagram": "Instagram"}
+    platforms_options = [
+        {
+            "value": r["platform"],
+            "label": plat_labels.get(r["platform"], r["platform"].capitalize() if r["platform"] else "Unknown"),
+            "count": r["count"]
+        }
+        for r in platform_rows
+        if r["platform"]
+    ]
+
+    # 2. Branch options
+    branch_qs = get_meta_leads_qs(params, exclude_field="branch", forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name)
+    branch_options = []
+    if forced_branch_name:
+        cnt = branch_qs.filter(build_branch_q(forced_branch_name)).count()
+        b_obj = Branch.objects.filter(name__iexact=forced_branch_name).first()
+        branch_options.append({
+            "id": str(b_obj.id) if b_obj else forced_branch_name,
+            "name": forced_branch_name,
+            "count": cnt
+        })
+    else:
+        # Operational active branches strictly excluding Centralized
+        operational_branches = Branch.objects.filter(status='Active').exclude(name__icontains='centralized').order_by('name')
+        for b in operational_branches:
+            cnt = branch_qs.filter(build_branch_q(b.name)).count()
+            if cnt > 0:
+                branch_options.append({
+                    "id": str(b.id),
+                    "name": b.name,
+                    "count": cnt
+                })
+        # Append "No branch"
+        no_branch_cnt = branch_qs.filter(build_branch_q("No branch")).count()
+        if no_branch_cnt > 0:
+            branch_options.append({
+                "id": "none",
+                "name": "No branch",
+                "count": no_branch_cnt
+            })
+
+    # 3. Form options
+    form_qs = get_meta_leads_qs(params, exclude_field="form", forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name)
+    form_rows = (
+        form_qs.exclude(Q(form_name__isnull=True) | Q(form_name=""))
+        .values("form_name")
+        .annotate(count=Count("id"))
+        .order_by("-count")
+    )
+    forms_options = [
+        {"name": r["form_name"], "count": r["count"]}
+        for r in form_rows
+        if r["form_name"]
+    ]
+
+    # 4. Ad options
+    ad_qs = get_meta_leads_qs(params, exclude_field="ad", forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name)
+    ad_rows = (
+        ad_qs.exclude(Q(ad_name__isnull=True) | Q(ad_name=""))
+        .values("ad_name")
+        .annotate(count=Count("id"))
+        .order_by("-count")
+    )
+    ads_options = [
+        {"name": r["ad_name"], "count": r["count"]}
+        for r in ad_rows
+        if r["ad_name"]
+    ]
+
+    # 5. Status options
+    status_qs = get_meta_leads_qs(params, exclude_field="status", forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name)
+    status_rows = (
+        status_qs.exclude(lead__status__isnull=True)
+        .values("lead__status")
+        .annotate(count=Count("id"))
+        .order_by("-count")
+    )
+    status_labels = dict(LeadStatus.choices)
+    status_options = [
+        {
+            "value": r["lead__status"],
+            "label": status_labels.get(r["lead__status"], r["lead__status"]),
+            "count": r["count"]
+        }
+        for r in status_rows
+        if r["lead__status"]
+    ]
+
+    # 6. KPI cards
+    kpi_params = params.copy()
+    if "crm" in kpi_params:
+        del kpi_params["crm"]
+    kpi_qs = get_meta_leads_qs(kpi_params, forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name)
+    total_kpi = kpi_qs.count()
+    error_kpi = kpi_qs.filter(crm_result="error").count()
+
+    return {
+        "platforms": platforms_options,
+        "all_platforms_count": len(platforms_options),
+        "branches": branch_options,
+        "all_branches_count": len(branch_options),
+        "forms": forms_options,
+        "all_forms_count": len(forms_options),
+        "ads": ads_options,
+        "all_ads_count": len(ads_options),
+        "statuses": status_options,
+        "all_statuses_count": len(status_options),
+        "total": total_kpi,
+        "errors": error_kpi,
+    }
+
+
+@login_required
+def meta_leads_filter_options(request):
+    forced_branch_id, forced_branch_name, allowed = _get_user_branch_restriction(request.user)
+    if not allowed:
+        return JsonResponse({"error": "Forbidden"}, status=403)
+    data = build_faceted_filter_options(request.GET, forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name)
+    return JsonResponse(data)
+
+
+@login_required
+def lead_list(request):
+    """All Facebook & Instagram leads with search, cascading filters, branch isolation, and clickable KPIs."""
+    from branches.models import Branch
+    from leads.models import LeadStatus
+
+    forced_branch_id, forced_branch_name, allowed = _get_user_branch_restriction(request.user)
+    if not allowed:
+        raise PermissionDenied("You do not have permission to view Meta leads.")
+
+    params = request.GET.copy()
+    if forced_branch_name:
+        params["branch"] = forced_branch_name
+    elif forced_branch_id is not None:
+        params["branch"] = str(forced_branch_id)
+
+    q = (params.get("q") or "").strip()
+    platform = (params.get("platform") or "").strip().lower()
+    selected_form = (params.get("form") or "").strip()
+    selected_ad = (params.get("ad") or "").strip()
+    crm_filter = (params.get("crm") or "").strip()
+    date_from = (params.get("date_from") or "").strip()
+    date_to = (params.get("date_to") or "").strip()
+    raw_branch = (params.get("branch") or "").strip()
+    status_filter = (params.get("status") or "").strip()
+
+    # Normalize branch parameter for template
+    selected_branch_id = ""
+    selected_branch_name = ""
+    if raw_branch in ('none', 'no_branch', 'no branch', '-1'):
+        selected_branch_id = "none"
+        selected_branch_name = "No branch"
+    elif raw_branch.isdigit():
+        selected_branch_id = raw_branch
+        b_obj = Branch.objects.filter(id=int(raw_branch)).first()
+        if b_obj:
+            selected_branch_name = b_obj.name
+    elif raw_branch:
+        b_obj = Branch.objects.filter(name__iexact=raw_branch).first()
+        if b_obj:
+            selected_branch_id = str(b_obj.id)
+            selected_branch_name = b_obj.name
+        else:
+            selected_branch_name = raw_branch
+
+    faceted_data = build_faceted_filter_options(params, forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name)
+
+    leads = get_meta_leads_qs(params, forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name).order_by("-created_on_facebook", "-received_at")
+
+    if forced_branch_name:
+        branches = Branch.objects.filter(name__iexact=forced_branch_name)
+    elif forced_branch_id is not None:
+        branches = Branch.objects.filter(id=forced_branch_id)
+    else:
+        branches = Branch.objects.filter(status='Active').exclude(name__icontains='centralized').order_by('name')
 
     page = Paginator(leads, 25).get_page(request.GET.get("page"))
     return render(request, "fb_leads/leads.html", {
         "page": page,
         "q": q,
+        "platform": platform,
         "selected_form": selected_form,
         "selected_ad": selected_ad,
-        "available_forms": available_forms,
-        "available_ads": available_ads,
         "crm_filter": crm_filter,
         "date_from": date_from,
         "date_to": date_to,
-        "branch_id": branch_id,
+        "branch_id": selected_branch_id or raw_branch,
+        "branch_name": selected_branch_name,
         "status_filter": status_filter,
         "branches": branches,
+        "faceted_data": faceted_data,
         "lead_statuses": LeadStatus.choices,
-        "total": total_kpi,
-        "errors": error_kpi,
+        "total": faceted_data["total"],
+        "errors": faceted_data["errors"],
         "configured": bool(getattr(settings, "FB_PAGE_TOKEN", "") and getattr(settings, "FB_PAGE_ID", "")),
         "lead_url_name": "admin_lead_detail" if request.user.is_admin_user else "manager_lead_detail",
+        "is_branch_restricted": forced_branch_id is not None or bool(forced_branch_name),
+        "user_branch_id": forced_branch_id,
+        "user_branch_name": forced_branch_name or selected_branch_name,
     })
 
 
 @login_required
 def api_recent_leads(request):
     """
-    Lightweight JSON endpoint for the Facebook Leads page live poll (Issue 2).
+    Lightweight JSON endpoint for the Meta Leads page live poll.
     Polls ONLY the local CRM database (never hits external Meta Graph API).
-    Returns latest count, error count, and latest 25 leads.
+    Returns latest count, error count, and latest 25 leads matching active filters.
     """
     from django.http import JsonResponse
-    if not _can_manage(request.user):
+    forced_branch_id, forced_branch_name, allowed = _get_user_branch_restriction(request.user)
+    if not allowed:
         return JsonResponse({"error": "Forbidden"}, status=403)
 
-    q = request.GET.get("q", "").strip()
-    leads_qs = FacebookLead.objects.select_related("lead", "lead__assigned_telecaller", "lead__branch")
-    if q:
-        leads_qs = leads_qs.filter(
-            Q(full_name__icontains=q) | Q(phone__icontains=q) | Q(email__icontains=q)
-            | Q(form_name__icontains=q) | Q(ad_name__icontains=q) | Q(campaign_name__icontains=q)
-        )
-    selected_form = request.GET.get("form", "").strip()
-    selected_ad = request.GET.get("ad", "").strip()
-    if selected_form:
-        leads_qs = leads_qs.filter(Q(form_name=selected_form) | Q(form_id=selected_form))
-    if selected_ad:
-        leads_qs = leads_qs.filter(Q(ad_name=selected_ad) | Q(ad_id=selected_ad))
-    if request.GET.get("crm") == "error":
-        leads_qs = leads_qs.filter(crm_result="error")
+    params = request.GET.copy()
+    if forced_branch_name:
+        params["branch"] = forced_branch_name
+    elif forced_branch_id is not None:
+        params["branch"] = str(forced_branch_id)
 
-    total_count = FacebookLead.objects.count()
-    error_count = FacebookLead.objects.filter(crm_result="error").count()
+    leads_qs = get_meta_leads_qs(params, forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name)
+
+    kpi_params = params.copy()
+    if "crm" in kpi_params:
+        del kpi_params["crm"]
+    total_count = get_meta_leads_qs(kpi_params, forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name).count()
+    error_count = get_meta_leads_qs(kpi_params, forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name).filter(crm_result="error").count()
 
     lead_url_name = "admin_lead_detail" if request.user.is_admin_user else "manager_lead_detail"
     from django.urls import reverse
 
     results = []
-    for fb in leads_qs[:25]:
+    for fb in leads_qs.order_by("-created_on_facebook", "-received_at")[:25]:
         lead_url = ""
         lead_info = None
         if fb.lead:
@@ -253,7 +527,7 @@ def api_recent_leads(request):
                 "id": fb.lead.pk,
                 "name": fb.lead.name,
                 "url": lead_url,
-                "branch": fb.lead.branch.name if fb.lead.branch else "No branch",
+                "branch": fb.branch_name,
                 "assigned_to": telecaller_name,
             }
 
@@ -261,6 +535,7 @@ def api_recent_leads(request):
         results.append({
             "id": fb.id,
             "leadgen_id": fb.leadgen_id,
+            "platform": fb.platform,
             "full_name": fb.full_name or "—",
             "phone": fb.phone or "—",
             "email": fb.email or "",
@@ -769,11 +1044,13 @@ def api_autosync_status(request):
 @login_required
 def export_facebook_leads(request):
     """
-    Exports filtered Facebook leads to an Excel (XLSX) or CSV spreadsheet.
-    Respects active filters: date_from, date_to, branch, status, form, ad, crm, q.
+    Exports filtered Meta (Facebook and Instagram) leads to an Excel (XLSX) or CSV spreadsheet.
+    Respects all active cascading filters: platform, date_from, date_to, branch, status, form, ad, crm, q.
+    Enforces branch restriction for Branch Head / Counselor.
     """
-    if not _can_manage(request.user):
-        raise PermissionDenied("You do not have permission to export Facebook leads.")
+    forced_branch_id, forced_branch_name, allowed = _get_user_branch_restriction(request.user)
+    if not allowed:
+        raise PermissionDenied("You do not have permission to export Meta leads.")
 
     import csv
     import openpyxl
@@ -788,88 +1065,55 @@ def export_facebook_leads(request):
             return f"'{s}"
         return s
 
-    q = request.GET.get("q", "").strip()
-    selected_form = request.GET.get("form", "").strip()
-    selected_ad = request.GET.get("ad", "").strip()
-    crm_filter = request.GET.get("crm", "").strip()
-    date_from = request.GET.get("date_from", "").strip()
-    date_to = request.GET.get("date_to", "").strip()
-    branch_id = request.GET.get("branch", "").strip()
-    status_filter = request.GET.get("status", "").strip()
+    params = request.GET.copy()
+    if forced_branch_name:
+        params["branch"] = forced_branch_name
+    elif forced_branch_id is not None:
+        params["branch"] = str(forced_branch_id)
+
     export_format = request.GET.get("format", "xlsx").lower()
-
-    leads = FacebookLead.objects.select_related(
-        "lead", "lead__assigned_telecaller", "lead__branch", "fb_page", "fb_page__branch"
-    )
-
-    if selected_form:
-        leads = leads.filter(Q(form_name=selected_form) | Q(form_id=selected_form))
-    if selected_ad:
-        leads = leads.filter(Q(ad_name=selected_ad) | Q(ad_id=selected_ad))
-    if date_from:
-        d_from_q = Q(created_on_facebook__date__gte=date_from) | (Q(created_on_facebook__isnull=True) & Q(received_at__date__gte=date_from))
-        leads = leads.filter(d_from_q)
-    if date_to:
-        d_to_q = Q(created_on_facebook__date__lte=date_to) | (Q(created_on_facebook__isnull=True) & Q(received_at__date__lte=date_to))
-        leads = leads.filter(d_to_q)
-    if branch_id and branch_id.isdigit():
-        b_id = int(branch_id)
-        leads = leads.filter(Q(lead__branch_id=b_id) | Q(fb_page__branch_id=b_id))
-    if status_filter:
-        leads = leads.filter(lead__status=status_filter)
-    if crm_filter == "error":
-        leads = leads.filter(crm_result="error")
-    elif crm_filter == "pending":
-        leads = leads.filter(Q(crm_result="") | Q(lead__isnull=True))
-    elif crm_filter == "success":
-        leads = leads.filter(crm_result__in=["new", "existing"])
-    if q:
-        leads = leads.filter(
-            Q(full_name__icontains=q) |
-            Q(phone__icontains=q) |
-            Q(email__icontains=q) |
-            Q(form_name__icontains=q) |
-            Q(ad_name__icontains=q)
-        )
-
-    leads = leads.order_by("-received_at")
+    leads = get_meta_leads_qs(params, forced_branch_id=forced_branch_id, forced_branch_name=forced_branch_name).order_by("-created_on_facebook", "-received_at")
 
     headers = [
-        'FB Lead ID', 'Full Name', 'Phone', 'Email', 'Form Name', 'Ad Name',
-        'Facebook Page', 'Branch', 'CRM Result', 'CRM Lead ID', 'Received At'
+        'Lead ID', 'Platform', 'Full Name', 'Phone', 'Email', 'Form Name', 'Ad Name',
+        'Page', 'Branch', 'CRM Result', 'CRM Lead ID', 'Received At'
     ]
+
+    def _platform_label(plat):
+        p = (plat or "").lower()
+        if p == "facebook":
+            return "Facebook"
+        if p == "instagram":
+            return "Instagram"
+        return "Unknown"
 
     if export_format == 'csv':
         response = HttpResponse(content_type='text/csv; charset=utf-8')
-        filename = f"facebook_leads_{timezone.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        filename = f"meta_leads_{timezone.now().strftime('%Y%m%d_%H%M%S')}.csv"
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         writer = csv.writer(response)
         writer.writerow(headers)
         for fb in leads.iterator(chunk_size=500):
-            branch_name = ''
-            if fb.lead and fb.lead.branch:
-                branch_name = fb.lead.branch.name
-            elif fb.fb_page and fb.fb_page.branch:
-                branch_name = fb.fb_page.branch.name
             crm_stat = fb.crm_result or ("In CRM" if fb.lead_id else "Pending")
             writer.writerow([
                 fb.leadgen_id,
+                _platform_label(fb.platform),
                 _sanitize(fb.full_name or ''),
                 _sanitize(fb.phone or ''),
                 _sanitize(fb.email or ''),
                 _sanitize(fb.form_name or ''),
                 _sanitize(fb.ad_name or ''),
                 _sanitize(fb.fb_page.page_name if fb.fb_page else (fb.page_id or '')),
-                _sanitize(branch_name),
+                _sanitize(fb.branch_name),
                 crm_stat,
                 fb.lead_id or '',
-                fb.received_at.strftime('%Y-%m-%d %H:%M:%S') if fb.received_at else ''
+                (fb.created_on_facebook or fb.received_at).strftime('%Y-%m-%d %H:%M:%S') if (fb.created_on_facebook or fb.received_at) else ''
             ])
         return response
     else:
         wb = openpyxl.Workbook()
         ws = wb.active
-        ws.title = "Facebook Leads"
+        ws.title = "Meta Leads"
         ws.append(headers)
 
         header_fill = PatternFill(start_color="1877F2", end_color="1877F2", fill_type="solid")
@@ -881,24 +1125,20 @@ def export_facebook_leads(request):
             cell.alignment = Alignment(horizontal="center", vertical="center")
 
         for fb in leads.iterator(chunk_size=500):
-            branch_name = ''
-            if fb.lead and fb.lead.branch:
-                branch_name = fb.lead.branch.name
-            elif fb.fb_page and fb.fb_page.branch:
-                branch_name = fb.fb_page.branch.name
             crm_stat = fb.crm_result or ("In CRM" if fb.lead_id else "Pending")
             ws.append([
                 fb.leadgen_id,
+                _platform_label(fb.platform),
                 _sanitize(fb.full_name or ''),
                 _sanitize(fb.phone or ''),
                 _sanitize(fb.email or ''),
                 _sanitize(fb.form_name or ''),
                 _sanitize(fb.ad_name or ''),
                 _sanitize(fb.fb_page.page_name if fb.fb_page else (fb.page_id or '')),
-                _sanitize(branch_name),
+                _sanitize(fb.branch_name),
                 crm_stat,
                 fb.lead_id or '',
-                fb.received_at.strftime('%Y-%m-%d %H:%M:%S') if fb.received_at else ''
+                (fb.created_on_facebook or fb.received_at).strftime('%Y-%m-%d %H:%M:%S') if (fb.created_on_facebook or fb.received_at) else ''
             ])
 
         for col in ws.columns:
@@ -909,7 +1149,7 @@ def export_facebook_leads(request):
         response = HttpResponse(
             content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         )
-        filename = f"facebook_leads_{timezone.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+        filename = f"meta_leads_{timezone.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         wb.save(response)
         return response
