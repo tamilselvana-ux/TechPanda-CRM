@@ -72,6 +72,7 @@
  <th>Lead</th>
  <th style="white-space: nowrap;">Phone</th>
  <th>Status</th>
+ <th style="white-space: nowrap;">Google Call No</th>
  <th>Telecaller</th>
  <th style="white-space: nowrap;">Updated</th>
  <th style="text-align: right; white-space: nowrap;">Actions</th>
@@ -88,6 +89,16 @@
  <a href="tel:{{ ld.phone }}" style="color: inherit; text-decoration: none; font-weight: 500;">{{ ld.phone }}</a>
  </td>
  <td><span class="badge badge-{{ ld.status|lower|slugify }}">{{ ld.status }}</span></td>
+ <td style="white-space: nowrap;">
+ {% if ld.google_call_number_display %}
+ <span style="display: inline-flex; align-items: center; gap: 4px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; border-radius: 4px; padding: 2px 7px; font-size: 0.775rem; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;" title="Google Call: {{ ld.google_call_number_display }}">
+   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+   {{ ld.google_call_number_display }}
+ </span>
+ {% else %}
+ <span style="color: #cbd5e1; font-weight: 500; padding-left: 8px;">-</span>
+ {% endif %}
+ </td>
  <td>
  {% if ld.assigned_telecaller %}{{ ld.assigned_telecaller.get_full_name|default:ld.assigned_telecaller.username }}
  {% else %}<span style="color: var(--text-muted); font-style: italic;">Unassigned</span>{% endif %}
@@ -99,7 +110,7 @@
  </tr>
  {% empty %}
  <tr>
- <td colspan="7">
+ <td colspan="8">
  <div class="empty-state">
  <p>No leads found. Try changing your filters or search criteria.</p>
  </div>

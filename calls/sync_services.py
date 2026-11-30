@@ -324,8 +324,10 @@ def ingest_calls(device, calls):
                 event.needs_callback = not event.is_answered
 
                 from leads.intake import intake_lead
+                from leads.constants import get_google_call_numbers_for_branch
                 call_event_id = f"gcall_{device.id}_{data['raw_number']}_{data['started_at'].isoformat() if hasattr(data['started_at'], 'isoformat') else data['started_at']}"
                 note_text = _call_note(event, author)
+                g_call_num = get_google_call_numbers_for_branch(receiver.branch, sim_account_id=data.get('sim_account_id'))
 
                 intake_res = intake_lead(
                     phone=data["phone"],
@@ -337,7 +339,12 @@ def ingest_calls(device, calls):
                     activity_user=receiver,
                     provider_event_id=call_event_id,
                     incoming_timestamp=data["started_at"],
-                    data_payload={"raw_number": data.get("raw_number"), "started_at": str(data.get("started_at"))}
+                    google_call_number=g_call_num,
+                    data_payload={
+                        "raw_number": data.get("raw_number"),
+                        "started_at": str(data.get("started_at")),
+                        "google_call_number": g_call_num,
+                    }
                 )
                 lead = intake_res.lead
                 created_lead = intake_res.created

@@ -140,6 +140,24 @@ def _parse_filter_datetime(val_str, is_end=False):
         return None
 
 
+def _apply_google_call_filter(leads_qs, request):
+    """Filter leads by the ?google_call_number= param (number or branch name)."""
+    google_call_filter = request.GET.get('google_call_number', '').strip()
+    if not google_call_filter:
+        return leads_qs
+    from .constants import clean_google_phone_digits, get_google_call_numbers_for_branch
+    clean_gc = clean_google_phone_digits(google_call_filter) or google_call_filter
+    q_gc = (
+        Q(google_call_number__icontains=google_call_filter) |
+        Q(google_call_number__icontains=clean_gc)
+    )
+    b_nums = get_google_call_numbers_for_branch(google_call_filter)
+    if b_nums:
+        q_gc |= Q(google_call_number__icontains=b_nums)
+        q_gc |= (Q(source__iexact='Google Call') & Q(branch__name__icontains=google_call_filter))
+    return leads_qs.filter(q_gc)
+
+
 def _apply_telecrm_dynamic_filters(leads_qs, request):
     """
     Applies TeleCRM Create View dynamic condition filters and operators ('is', 'is_not', 'contains', 'not_contains', 'before', 'after', 'starts_with').
@@ -345,7 +363,37 @@ def _apply_telecrm_dynamic_filters(leads_qs, request):
         if field_val:
             leads_qs = _filter_text_field(leads_qs, f"custom_fields__{field_name}", field_val, op_field)
 
+    # 12. Google Call Number
+    google_call_filter = request.GET.get('google_call_number', '').strip()
+    op_google_call = request.GET.get('op_google_call', 'contains').strip()
+    if google_call_filter:
+        from .constants import clean_google_phone_digits, format_google_call_number, get_google_call_info_by_number, get_google_call_numbers_for_branch
+        clean_gc = clean_google_phone_digits(google_call_filter)
+        fmt_gc = format_google_call_number(google_call_filter)
+        info_gc = get_google_call_info_by_number(google_call_filter)
+
+        q_gc = (
+            Q(google_call_number__icontains=google_call_filter) |
+            Q(google_call_number__icontains=fmt_gc)
+        )
+        if clean_gc:
+            q_gc |= Q(google_call_number__icontains=clean_gc)
+        if info_gc:
+            q_gc |= (Q(source__iexact='Google Call') & Q(branch__name__icontains=info_gc['branch_name']))
+
+        b_nums = get_google_call_numbers_for_branch(google_call_filter)
+        if b_nums:
+            q_gc |= Q(google_call_number__icontains=b_nums)
+            q_gc |= (Q(source__iexact='Google Call') & Q(branch__name__icontains=google_call_filter))
+
+        if op_google_call in ['not_contains', 'is_not']:
+            leads_qs = leads_qs.exclude(q_gc)
+        else:
+            leads_qs = leads_qs.filter(q_gc)
+
     filter_context = {
+        'google_call_number': google_call_filter,
+        'op_google_call': op_google_call,
         'status_updated_from': status_updated_from,
         'status_updated_to': status_updated_to,
         'op_status_updated': op_status_updated,
@@ -590,6 +638,8 @@ def admin_leads_list(request):
     if telecaller_filter:
 
         leads_qs = leads_qs.filter(assigned_telecaller_id=telecaller_filter)
+
+    leads_qs = _apply_google_call_filter(leads_qs, request)
 
     if counselor_filter:
 
@@ -1047,6 +1097,8 @@ def admin_new_leads(request):
     if telecaller_filter:
 
         leads_qs = leads_qs.filter(assigned_telecaller_id=telecaller_filter)
+
+    leads_qs = _apply_google_call_filter(leads_qs, request)
 
     if counselor_filter:
 
@@ -2628,6 +2680,8 @@ def get_offline_leads_queryset(request, connection_id=None):
     if telecaller_filter:
 
         leads_qs = leads_qs.filter(assigned_telecaller_id=telecaller_filter)
+
+    leads_qs = _apply_google_call_filter(leads_qs, request)
 
     if status_filter:
 
@@ -4594,6 +4648,8 @@ def render_status_pipeline_view(request, status_target, page_title, page_descrip
     if telecaller_filter:
 
         leads_qs = leads_qs.filter(assigned_telecaller_id=telecaller_filter)
+
+    leads_qs = _apply_google_call_filter(leads_qs, request)
 
     if product_filter:
 
@@ -7376,6 +7432,8 @@ def branch_head_leads_list(request):
     if telecaller_filter:
 
         leads_qs = leads_qs.filter(assigned_telecaller_id=telecaller_filter)
+
+    leads_qs = _apply_google_call_filter(leads_qs, request)
 
 
 
@@ -12006,3 +12064,112 @@ def admin_pipeline_status_delete(request, pk):
 
 
 
+
+
+# =====================================================================
+# GOOGLE CALL LEADS (dedicated page, like Facebook Leads)
+# =====================================================================
+
+def _google_call_branch_q(bdata):
+    """Leads tied to one branch's Google Call numbers.
+
+    A lead with a stored google_call_number matches on that number. A Google Call
+    lead without one falls back to its branch name.
+    """
+    stored = list(bdata['numbers']) + list(bdata['clean_numbers'])
+    name_q = Q()
+    for alias in [bdata['branch_name']] + list(bdata['aliases']):
+        name_q |= Q(branch__name__icontains=alias)
+    return Q(google_call_number__in=stored) | (Q(google_call_number='') & name_q)
+
+
+@login_required
+def google_call_leads(request):
+    """All leads that came in through the branch Google Call numbers, split by branch/number."""
+    user = request.user
+    if not (user.is_admin_user or user.is_sales_head_user or getattr(user, 'is_marketing_user', False)):
+        raise PermissionDenied("Only Admin, Sales Head and Marketing can view Google Call leads.")
+
+    from django.db.models import Count
+    from .constants import GOOGLE_CALL_BRANCH_NUMBERS, ALL_GOOGLE_CALL_NUMBERS_MAP, clean_google_phone_digits
+
+    q = request.GET.get('q', '').strip()
+    gbranch = request.GET.get('gbranch', '').strip()
+    number = clean_google_phone_digits(request.GET.get('number', ''))
+    status_filter = request.GET.get('status', '').strip()
+    date_from = request.GET.get('date_from', '').strip()
+    date_to = request.GET.get('date_to', '').strip()
+
+    base_qs = Lead.objects.filter(
+        ~Q(google_call_number='')
+        | Q(source__iexact='Google Call')
+        | Q(channel__name__icontains='google call')
+    )
+    if date_from:
+        base_qs = base_qs.filter(created_at__date__gte=date_from)
+    if date_to:
+        base_qs = base_qs.filter(created_at__date__lte=date_to)
+    if status_filter:
+        base_qs = base_qs.filter(status=status_filter)
+    if q:
+        base_qs = base_qs.filter(
+            Q(name__icontains=q) | Q(phone__icontains=q) | Q(email__icontains=q)
+            | Q(google_call_number__icontains=q)
+        )
+
+    # Per-branch / per-number counts (respect search, status and date filters)
+    branch_qs = {key: _google_call_branch_q(b) for key, b in GOOGLE_CALL_BRANCH_NUMBERS.items()}
+    agg = {f'b_{k}': Count('id', filter=bq, distinct=True) for k, bq in branch_qs.items()}
+    for clean, info in ALL_GOOGLE_CALL_NUMBERS_MAP.items():
+        agg[f'n_{clean}'] = Count('id', filter=Q(google_call_number__in=[clean, info['formatted']]), distinct=True)
+    agg['total'] = Count('id', distinct=True)
+    counts = base_qs.aggregate(**agg)
+
+    branch_cards = []
+    for key, b in GOOGLE_CALL_BRANCH_NUMBERS.items():
+        branch_cards.append({
+            'key': key,
+            'name': b['branch_name'],
+            'count': counts[f'b_{key}'],
+            'numbers': [
+                {'clean': c, 'formatted': b['numbers'][i], 'count': counts[f'n_{c}']}
+                for i, c in enumerate(b['clean_numbers'])
+            ],
+        })
+
+    leads_qs = base_qs
+    if number and number in ALL_GOOGLE_CALL_NUMBERS_MAP:
+        info = ALL_GOOGLE_CALL_NUMBERS_MAP[number]
+        leads_qs = leads_qs.filter(google_call_number__in=[number, info['formatted']])
+        gbranch = info['branch_key']
+    elif gbranch in branch_qs:
+        leads_qs = leads_qs.filter(branch_qs[gbranch])
+    else:
+        gbranch = ''
+        number = ''
+
+    leads_qs = leads_qs.select_related(
+        'branch', 'channel', 'assigned_telecaller'
+    ).order_by('-created_at', '-id')
+
+    page = Paginator(leads_qs, 25).get_page(request.GET.get('page'))
+
+    params = request.GET.copy()
+    params.pop('page', None)
+
+    return render(request, 'admin/google_call_leads.html', {
+        'page': page,
+        'branch_cards': branch_cards,
+        'total': counts['total'],
+        'q': q,
+        'gbranch': gbranch,
+        'number': number,
+        'selected_branch_name': GOOGLE_CALL_BRANCH_NUMBERS.get(gbranch, {}).get('branch_name', ''),
+        'selected_number_display': ALL_GOOGLE_CALL_NUMBERS_MAP.get(number, {}).get('formatted', ''),
+        'status_filter': status_filter,
+        'date_from': date_from,
+        'date_to': date_to,
+        'lead_statuses': LeadStatus.choices,
+        'page_query': params.urlencode(),
+        'lead_url_name': 'admin_lead_detail' if user.is_admin_user else 'manager_lead_detail',
+    })
