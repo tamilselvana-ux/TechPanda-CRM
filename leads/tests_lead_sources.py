@@ -181,7 +181,7 @@ class GoogleSheetWebsiteTests(TestCase):
         self.branch, _ = Branch.objects.get_or_create(name="Velachery", defaults={"status": "Active"})
         self.admin = User.objects.create_user(username="sheet_admin", password="x", role=UserRole.ADMIN)
         self.sheets_channel = Channel.objects.create(name="Google Sheets")
-        self.ads_channel = Channel.objects.create(name="Google Ads")
+        self.ads_channel = Channel.objects.get_or_create(name="Google Ads", defaults={"status": "Active"})[0]
         self.conn = GoogleSheetConnection.objects.create(
             name="Website Leads", spreadsheet_url="https://docs.google.com/spreadsheets/d/websiteSheet1/edit#gid=0",
             spreadsheet_id="websiteSheet1", gid="0", worksheet_name="Sheet1", branch=self.branch,
@@ -273,7 +273,7 @@ class SourceDisplayAndReportTests(TestCase):
         self.assertEqual(map_lead_to_canonical_channel("", "Google SEO"), "Website (Google SEO)")
         self.assertEqual(map_lead_to_canonical_channel("", "Website"), "Website (Google SEO)")
         self.assertEqual(map_lead_to_canonical_channel("", "Call Logs"), "Other")
-        ads = Channel.objects.create(name="Google Ads")
+        ads = Channel.objects.get_or_create(name="Google Ads", defaults={"status": "Active"})[0]
         gc = Lead.objects.create(name="GC", phone="9840080001", source="Google Call", channel=ads)
         web = Lead.objects.create(name="Web", phone="9840080002", source="Google Ads")
         logs = Lead.objects.create(name="Logs", phone="9840080003", source="Call Logs")
@@ -284,12 +284,13 @@ class SourceDisplayAndReportTests(TestCase):
     def test_allocation_source_for_call_logs_unchanged(self):
         self.assertEqual(normalize_lead_source("Call Logs"), "Call Logs")
         self.assertEqual(normalize_lead_source("Google Call"), "Google Call")
-        self.assertEqual(normalize_lead_source("Google SEO"), "Website")
+        self.assertEqual(normalize_lead_source("Google SEO"), "Google SEO")   # own source now
+        self.assertEqual(normalize_lead_source("Google Ads"), "Google Ads")
 
     def test_lists_show_source_tag_not_detail_and_filters(self):
         admin = User.objects.create_user(username="src_admin", password="x", role=UserRole.ADMIN)
         self.client.force_login(admin)
-        ads = Channel.objects.create(name="Google Ads")
+        ads = Channel.objects.get_or_create(name="Google Ads", defaults={"status": "Active"})[0]
         web = Lead.objects.create(name="Zeta WebAds Person", phone="9840080011", source="Google Ads",
                                   source_detail="Home counsel zq")
         Lead.objects.create(name="Zeta Caller Person", phone="9840080012", source="Google Call", channel=ads)

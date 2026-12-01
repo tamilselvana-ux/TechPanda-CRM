@@ -13,6 +13,10 @@ User = get_user_model()
 class LeadAllocationSetupTests(TestCase):
     def setUp(self):
         self.factory = RequestFactory()
+        # Source tabs come from Master Setup -> Channels
+        from lead_channels.models import Channel
+        for name in ('WhatsApp', 'Facebook', 'Website'):
+            Channel.objects.get_or_create(name=name, defaults={'status': 'Active'})
 
         # Admin user
         self.admin = User.objects.create_superuser(

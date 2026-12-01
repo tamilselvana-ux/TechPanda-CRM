@@ -3,6 +3,7 @@ from django.test import TestCase, Client
 from django.urls import reverse
 from accounts.models import User, UserRole
 from branches.models import Branch
+from lead_channels.models import Channel
 from leads.models import (
     Lead, LeadStatus, TelecallerLeadSetup, LeadAllocationConfigAudit,
     CANONICAL_LEAD_SOURCES, normalize_lead_source
@@ -14,6 +15,9 @@ class SourceAllocationTestCase(TestCase):
     def setUp(self):
         self.client = Client()
         self.branch = Branch.objects.create(name="Madurai Branch")
+        # Source tabs come from Master Setup -> Channels
+        for name in ('WhatsApp', 'Facebook', 'Website'):
+            Channel.objects.get_or_create(name=name, defaults={'status': 'Active'})
 
         self.admin = User.objects.create_user(
             username="admin_alloc",

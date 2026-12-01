@@ -31,7 +31,7 @@ class AdminFollowUpsModuleTests(TestCase):
         self.telecaller_a = User.objects.create_user(
             username="tc_a", password="pwd", role=UserRole.TELECALLER, branch=self.branch1
         )
-        self.channel = Channel.objects.create(name="Google Ads")
+        self.channel = Channel.objects.get_or_create(name="Google Ads", defaults={"status": "Active"})[0]
         self.product = Product.objects.create(name="Data Science", price=45000)
 
 

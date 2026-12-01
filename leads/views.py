@@ -150,8 +150,15 @@ def _source_filter_q(value):
 
 
 def _available_sources():
-    """Distinct lead sources for filter dropdowns (variable parts live in source_detail)."""
-    return sorted(set(Lead.objects.exclude(source='').values_list('source', flat=True).distinct()[:200]), key=str.lower)
+    """
+    Lead sources for filter dropdowns (variable parts live in source_detail): the standard sources
+    (incl. Google SEO / Google Ads / Google Call) always, plus every source the leads actually have.
+    """
+    from .models import CANONICAL_LEAD_SOURCES
+    found = set(Lead.objects.exclude(source='').values_list('source', flat=True).distinct()[:200])
+    known = {s.lower() for s in found}
+    found.update(s for s in CANONICAL_LEAD_SOURCES if s.lower() not in known)
+    return sorted(found, key=str.lower)
 
 
 def _apply_google_call_filter(leads_qs, request):
@@ -1808,6 +1815,10 @@ def manager_leads_list(request):
     if product_filter:
         leads_qs = leads_qs.filter(product_id=product_filter)
 
+    source_filter = request.GET.get('source', '').strip()
+    if source_filter:
+        leads_qs = leads_qs.filter(_source_filter_q(source_filter))
+
     # Dynamic TeleCRM filter builder parameters & condition operators
     leads_qs, telecrm_filter_ctx = _apply_telecrm_dynamic_filters(leads_qs, request)
 
@@ -1847,6 +1858,8 @@ def manager_leads_list(request):
         'allowed_page_sizes': ALLOWED_PAGE_SIZES,
         'saved_views': _get_safe_saved_views(request),
         'saved_view_id': request.GET.get('saved_view_id', '').strip(),
+        'source_filter': source_filter,
+        'available_sources': _available_sources(),
         **telecrm_filter_ctx,
     })
 
@@ -2597,34 +2610,12 @@ from .google_sheets_service import (
 
 
 
-STANDARD_LEAD_CHANNELS = [
-
-    'Facebook', 'Google Ads', 'Google Sheets', 'Instagram', 'Manual',
-
-    'Phone', 'Referral', 'Walk-in', 'Website', 'WhatsApp',
-
-]
-
-
-
-
-
-def ensure_standard_channels_exist():
-
+def active_channels():
     """
-
-    Guarantees the standard Channel/Source options are selectable on the Offline Leads
-
-    'Add Spreadsheet' form, without requiring a manual seed command re-run.
-
-    Idempotent: never duplicates or disturbs existing Channel rows.
-
+    Channel/Source options of the Offline Leads 'Add Spreadsheet' form: the ACTIVE channels of
+    Master Setup -> Channels. Read-only: a channel deleted or deactivated there is never re-created
+    here (migration leads 0042 is the only seeding of the standard Google channels).
     """
-
-    for name in STANDARD_LEAD_CHANNELS:
-
-        Channel.objects.get_or_create(name=name, defaults={'status': 'Active'})
-
     return Channel.objects.filter(status='Active').order_by('name')
 
 
@@ -2969,7 +2960,7 @@ def admin_offline_leads_list(request):
 
     branches = branches.order_by('name')
 
-    channels = ensure_standard_channels_exist()
+    channels = active_channels()
 
 
 
@@ -6065,10 +6056,14 @@ def admin_lead_setup(request):
     from .models import CANONICAL_LEAD_SOURCES, normalize_lead_source, LeadAllocationConfigAudit
     from .allocation_rules import (GENERAL_SOURCE, parse_rule_source, rule_source_q, source_key as _src_key,
                                    source_label as _src_label, open_leads_qs)
-    # '' = branch GENERAL rule ("All sources", the default); named sources are optional overrides.
-    available_sources = [GENERAL_SOURCE] + list(CANONICAL_LEAD_SOURCES)
+    # '' = branch GENERAL rule ("All sources", the default, always first); the other tabs are the ACTIVE
+    # channels of Master Setup -> Channels (a deleted / deactivated channel disappears here).
+    from .allocation_rules import allocation_source_names
+    available_sources = [GENERAL_SOURCE] + allocation_source_names()
     selected_branch_id = request.GET.get('branch_id', '').strip()
     selected_source = parse_rule_source(request.GET.get('source', ''))
+    if selected_source not in available_sources:
+        selected_source = GENERAL_SOURCE
 
 
 

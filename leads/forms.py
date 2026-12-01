@@ -34,7 +34,22 @@ def infer_lead_branch(user=None, manager=None, telecaller=None, request=None, cu
                 return b
     return Branch.objects.filter(status='Active').first()
 
-class AdminLeadForm(forms.ModelForm):
+class ChannelSourceMixin:
+    """A new lead typed in by hand takes its source from the chosen channel (Google SEO, Google Ads ...)."""
+
+    def save(self, commit=True):
+        lead = super().save(commit=False)
+        channel = self.cleaned_data.get('channel')
+        # Lead.source defaults to 'Manual': a chosen channel names the real source.
+        if channel and (lead.source or '').strip() in ('', 'Manual'):
+            lead.source = channel.name
+        if commit:
+            lead.save()
+            self.save_m2m()
+        return lead
+
+
+class AdminLeadForm(ChannelSourceMixin, forms.ModelForm):
     email = forms.EmailField(
         required=True,
         widget=forms.EmailInput(attrs={'class': 'form-control', 'placeholder': 'email@domain.com'})
@@ -321,7 +336,7 @@ class TelecallerLeadForm(forms.ModelForm):
                 )
         return clean_email
 
-class ManagerLeadCreateForm(forms.ModelForm):
+class ManagerLeadCreateForm(ChannelSourceMixin, forms.ModelForm):
     def __init__(self, *args, **kwargs):
         manager = kwargs.pop('manager', None)
         self.manager = manager
@@ -413,7 +428,7 @@ class ManagerLeadCreateForm(forms.ModelForm):
             lead.save()
         return lead
 
-class TelecallerLeadCreateForm(forms.ModelForm):
+class TelecallerLeadCreateForm(ChannelSourceMixin, forms.ModelForm):
     email = forms.EmailField(
         required=True,
         widget=forms.EmailInput(attrs={'class': 'form-control', 'placeholder': 'email@domain.com'})

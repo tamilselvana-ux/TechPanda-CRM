@@ -94,6 +94,15 @@ def handle_lead_setup_post(request, action):
     return _reply(request, False, "Unknown action.", status=400)
 
 
+def _active_rule_source(raw) -> str:
+    """'' (All sources) or the name of an ACTIVE channel (Master Setup -> Channels); anything else is refused."""
+    from .allocation_rules import GENERAL_SOURCE, allocation_source_names
+    source = parse_rule_source(raw)
+    if source != GENERAL_SOURCE and source not in allocation_source_names():
+        raise _Invalid(f"'{source}' is not an active channel in Master Setup -> Channels.")
+    return source
+
+
 # ------------------------------------------------------------------ page form
 def _save_branch_allocation(request):
     branch_id = request.POST.get('branch_id', '')
@@ -101,7 +110,7 @@ def _save_branch_allocation(request):
         raise _Invalid("Please select a valid branch.")
     branch = get_object_or_404(Branch, pk=int(branch_id))
     _check_branch_access(request.user, branch)
-    source = parse_rule_source(request.POST.get('source', ''))
+    source = _active_rule_source(request.POST.get('source', ''))
     label = source_label(source)
     back = _page(branch, source)
 
@@ -198,11 +207,8 @@ def _save_assignment(request):
 
     saved = []
     with transaction.atomic():
-        if not telecaller.branch_id:
-            telecaller.branch = branch
-            telecaller.save(update_fields=['branch'])
         for raw in sources:
-            source = parse_rule_source(raw)
+            source = _active_rule_source(raw)
             previous = snapshot(branch, source)
             row, _ = TelecallerLeadSetup.objects.get_or_create(telecaller=telecaller, branch=branch, source=source)
             row.assignment_percentage, row.lead_count = (pct if is_active else 0), 0

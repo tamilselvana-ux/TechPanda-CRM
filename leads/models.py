@@ -873,6 +873,8 @@ CANONICAL_LEAD_SOURCES = [
     'Website',
     'Google Sheets',
     'Walk-in',
+    'Google SEO',
+    'Google Ads',
     'Google Call',
     'Manual',
 ]
@@ -903,7 +905,12 @@ def normalize_lead_source(src: str, platform: str = '') -> str:
     # TeleCRM "Call Logs" is not a Google Ads call (it was stored as "Phone" before).
     if 'google call' in sl or ('call' in sl and 'call log' not in sl):
         return 'Google Call'
-    if 'web' in sl or 'google ad' in sl or 'seo' in sl:
+    # Google SEO / Google Ads are sources of their own (not folded into "Website").
+    if re.search(r'\bseo\b', sl):
+        return 'Google SEO'
+    if 'google ad' in sl:
+        return 'Google Ads'
+    if 'web' in sl:
         return 'Website'
     if 'manual' in sl:
         return 'Manual'
@@ -936,7 +943,7 @@ class TelecallerLeadSetup(models.Model):
     )
     channel = models.ForeignKey(
         'channels.Channel',
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,   # deleting a channel switches its rows off (leads/channel_signals.py), never deletes them
         null=True,
         blank=True,
         related_name='telecaller_lead_setups'
