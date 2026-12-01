@@ -40,7 +40,7 @@ class MultiSpreadsheetIsolationTests(TestCase):
         self.walk_in = Channel.objects.create(name='Walk-in', status='Active')
         self.facebook = Channel.objects.create(name='Facebook', status='Active')
         self.instagram = Channel.objects.create(name='Instagram', status='Active')
-        self.google_ads = Channel.objects.create(name='Google Ads', status='Active')
+        self.google_ads = Channel.objects.get_or_create(name='Google Ads', defaults={'status': 'Active'})[0]
 
     def _connect(self, spreadsheet_id, channel, rows, worksheet_name=None):
         url = f'https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit'

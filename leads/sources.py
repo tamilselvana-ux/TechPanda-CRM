@@ -178,6 +178,73 @@ def sheet_channel_value(row: dict, fallback: str = '') -> str:
     return str(fallback or '').strip()
 
 
+GOOGLE_CALL = 'Google Call'
+SHEET_SOURCE = 'Google Sheets'
+# Sources with their own Channel (Master Setup -> Channels) and their own allocation tab.
+GOOGLE_SOURCES = (GOOGLE_SEO, GOOGLE_ADS, GOOGLE_CALL)
+# Channel names tried, in order, for a source whose channel is named differently.
+_SOURCE_CHANNEL_NAMES = {META_ADS: (META_ADS, 'Meta', 'Facebook')}
+# Sources whose channel is created when missing (a website row must never fall back to another channel).
+_CREATE_CHANNEL_FOR = set(GOOGLE_SOURCES) | {WEBSITE, INSTAGRAM}
+
+
+def sheet_row_source_channel(row_channel='', other_channel='', website=None, default_channel_name=''):
+    """
+    (source, source_detail, channel name, how) for a Google Sheet row. The row's own Channel column
+    wins; the connection's default channel is used only when the row says nothing.
+
+    row_channel   the sheet's "Channel" cell (website sheets)
+    other_channel any other channel-like cell ("Lead Source" / "Source" / "Platform"), for other sheets
+    website       sheet_website_source(...) result, or None for a non-website row
+    how           'row'     channel = the source's channel (SEO -> Google SEO, Ads -> Google Ads, ig rules)
+                  'lookup'  channel = the Channel named like other_channel (as before), else the default
+                  'default' channel = the connection default
+    """
+    ch = clean_text(row_channel)
+    default = clean_text(default_channel_name)
+    if website:
+        source, detail = website
+        # The row itself says what it is: a Channel value, or an Ads / Instagram marker in the form text.
+        if ch or source != WEBSITE:
+            return source, detail, source, 'row'
+        # Blank row on a Google SEO / Google Ads connection: the connection's channel names the source too.
+        if default in GOOGLE_SOURCES:
+            return default, detail, default, 'default'
+        return source, detail, default, 'default'
+    other = clean_text(other_channel) or ch
+    if other:
+        return SHEET_SOURCE, '', other, 'lookup'
+    return SHEET_SOURCE, '', default, 'default'
+
+
+def channel_for_source(source, create=True):
+    """
+    The Channel row for a lead source (Google SEO -> 'Google SEO', Meta Ads -> 'Meta' ...), or None.
+    create=False never adds a channel (dry runs).
+    """
+    from lead_channels.models import Channel
+    source = clean_text(source)
+    if not source:
+        return None
+    for name in _SOURCE_CHANNEL_NAMES.get(source, (source,)):
+        found = Channel.objects.filter(name__iexact=name).first()
+        if found:
+            return found
+    if create and source in _CREATE_CHANNEL_FOR:
+        return Channel.objects.get_or_create(name=source, defaults={'status': 'Active'})[0]
+    return None
+
+
+def lookup_channel(name):
+    """Channel for a free-text sheet value: exact name first, then 'contains' (the old lookup)."""
+    from lead_channels.models import Channel
+    name = clean_text(name)
+    if not name:
+        return None
+    return (Channel.objects.filter(name__iexact=name).first()
+            or Channel.objects.filter(name__icontains=name).first())
+
+
 def is_website_channel(channel) -> bool:
     return clean_text(channel).lower() in (_ADS_CHANNELS | _SEO_CHANNELS)
 

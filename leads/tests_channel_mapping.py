@@ -39,7 +39,7 @@ class GoogleSheetChannelMappingTests(TestCase):
         self.walk_in = Channel.objects.create(name='Walk-in', status='Active')
         self.facebook = Channel.objects.create(name='Facebook', status='Active')
         self.instagram = Channel.objects.create(name='Instagram', status='Active')
-        self.google_ads = Channel.objects.create(name='Google Ads', status='Active')
+        self.google_ads = Channel.objects.get_or_create(name='Google Ads', defaults={'status': 'Active'})[0]
         self.google_sheets_channel = Channel.objects.create(name='Google Sheets', status='Active')
         self.anna_nagar, _ = Branch.objects.get_or_create(name='Anna Nagar', defaults={'status': 'Active'})
 

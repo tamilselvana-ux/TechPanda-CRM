@@ -76,9 +76,12 @@ def resolve_canonical_channel_q(channel_name: str) -> Q:
         return Q(channel__name__icontains='google call') | Q(source__icontains='google call')
     elif 'google ad' in c:
         return (Q(source__icontains='google ad')
-                | (Q(channel__name__icontains='google ad') & ~Q(source__icontains='google call')))
+                | (Q(channel__name__icontains='google ad') & ~Q(source__icontains='google call')
+                   & ~Q(source__icontains='seo')))
     elif 'google seo' in c or 'seo' in c or 'website' in c:
-        return Q(channel__name__icontains='website') | Q(channel__name__icontains='seo') | Q(source__icontains='website') | Q(source__icontains='seo')
+        return ((Q(channel__name__icontains='website') | Q(channel__name__icontains='seo')
+                 | Q(source__icontains='website') | Q(source__icontains='seo'))
+                & ~Q(source__icontains='google ad') & ~Q(source__icontains='google call'))
     elif 'instagram' in c:
         return Q(channel__name__icontains='instagram') | Q(source__icontains='instagram')
     elif 'call' in c:
@@ -92,6 +95,15 @@ def resolve_canonical_channel_q(channel_name: str) -> Q:
 
 def map_lead_to_canonical_channel(channel_name: str, source: str) -> str:
     """Classifies a lead into one of the 7 canonical channels or 'Other'."""
+    # The lead's own source wins for the Google sources (an SEO sheet row may still carry the
+    # connection's "Google Ads" channel from before the channel fix).
+    src = (source or '').strip().lower()
+    if 'google call' in src:
+        return 'Google Calls'
+    if 'google ad' in src:
+        return 'Website (Google Ad)'
+    if 'google seo' in src or src == 'seo':
+        return 'Website (Google SEO)'
     val = f"{channel_name or ''} {source or ''}".strip().lower()
     if 'whatsapp' in val:
         return 'Meta WhatsApp'

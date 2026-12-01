@@ -30,12 +30,17 @@ def select_allocation_group(lead, target_branch, lead_source, exclude_telecaller
         )
         return qs.select_for_update() if lock else qs
 
+    # Source tabs are named after the Channels master; a source rule matches the lead's normalised source
+    # (any case). The lead's channel is only a fallback key for a lead without a source.
+    channel_name = getattr(getattr(lead, 'channel', None), 'name', '') or ''
+    source_keys = [lead_source] if lead_source else ([channel_name] if channel_name else [])
+
     levels = []   # (scope name, label, queryset of configured rows)
     if target_branch is not None:
         base = configured(target_branch)
         scope = target_branch.name
-        if lead_source:
-            levels.append((scope, lead_source, base.filter(source=lead_source)))
+        for key in source_keys:
+            levels.append((scope, key, base.filter(source__iexact=key)))
         lead_channel = getattr(lead, 'channel', None)
         if not lead_channel and lead_source:
             from lead_channels.models import Channel
@@ -46,8 +51,8 @@ def select_allocation_group(lead, target_branch, lead_source, exclude_telecaller
     central_branch = Branch.objects.filter(name=CENTRAL_BRANCH_NAME).first()
     if central_branch and (target_branch is None or central_branch.id != target_branch.id):
         cbase = configured(central_branch)
-        if lead_source:
-            levels.append((CENTRAL_BRANCH_NAME, lead_source, cbase.filter(source=lead_source)))
+        for key in source_keys:
+            levels.append((CENTRAL_BRANCH_NAME, key, cbase.filter(source__iexact=key)))
         levels.append((CENTRAL_BRANCH_NAME, 'Centralized General', cbase.filter(source='', channel__isnull=True)))
 
     branch_problem = central_problem = None

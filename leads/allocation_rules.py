@@ -26,12 +26,25 @@ CLOSED_STATUSES = ('Converted', 'Enrolled', 'Joined', 'Lost', 'Not Interested', 
 
 
 # ---------------------------------------------------------------- sources
+def allocation_source_names() -> list:
+    """Source tabs of the setup page: the ACTIVE channels of Master Setup -> Channels, by name."""
+    from lead_channels.models import Channel
+    return list(Channel.objects.filter(status=Channel.Status.ACTIVE).order_by('name').values_list('name', flat=True))
+
+
 def parse_rule_source(raw) -> str:
-    """Form / URL value -> stored source. '', '__all__', 'All sources', 'general' -> '' (general rule)."""
+    """
+    Form / URL value -> stored source. '', '__all__', 'All sources', 'general' -> '' (general rule).
+    A channel name (any case) -> that channel's name; anything else is normalised as a lead source.
+    """
+    from lead_channels.models import Channel
     from .models import normalize_lead_source
     value = str(raw or '').strip()
     if value.lower() in ('', GENERAL_KEY, GENERAL_LABEL.lower(), 'all', 'general', 'branch general', 'default'):
         return GENERAL_SOURCE
+    channel = Channel.objects.filter(name__iexact=value).first()
+    if channel:
+        return channel.name
     return normalize_lead_source(value) or value
 
 
@@ -114,6 +127,55 @@ def write_audit(branch, source, user, previous, notes):
 def reset_group_counters(branch, source):
     """New percentages take effect from the next lead (counters drive the weighted split)."""
     group_rows(branch, source).update(current_leads_assigned=0, updated_at=timezone.now())
+
+
+# ---------------------------------------------------------------- channel master changes
+def deactivate_channel_rules(channel_name, channel=None, reason='deactivated') -> int:
+    """
+    A channel was deactivated or deleted in Master Setup -> Channels: switch off its allocation rows
+    (source = the channel name, or the channel FK) with one audit row per (branch, source) group.
+    Rows are never deleted. Returns the number of rows switched off.
+    """
+    from .models import TelecallerLeadSetup
+    name = str(channel_name or '').strip()
+    q = Q(source__iexact=name) if name else Q(pk__in=[])
+    if channel is not None and channel.pk:
+        q |= Q(channel_id=channel.pk)
+    rows = list(TelecallerLeadSetup.objects.filter(q).select_related('branch'))
+    groups = {}
+    for row in rows:
+        groups.setdefault((row.branch_id, row.source), row.branch)
+    switched = 0
+    for (_branch_id, source), branch in groups.items():
+        previous = snapshot(branch, source)
+        group_q = Q(branch=branch) & (Q(source=source) & q)
+        switched += TelecallerLeadSetup.objects.filter(group_q, is_active=True).update(
+            is_active=False, is_locked=False, updated_at=timezone.now())
+        write_audit(branch, source, None, previous,
+                    f"Channel '{name}' {reason} in Master Setup -> Channels: its allocation rows were switched off.")
+    return switched
+
+
+def rename_channel_rules(old_name, new_name) -> int:
+    """A channel was renamed: its rules follow the new name (a row whose new name already exists is left)."""
+    from .models import TelecallerLeadSetup
+    old_name, new_name = str(old_name or '').strip(), str(new_name or '').strip()
+    if not old_name or not new_name or old_name == new_name:
+        return 0
+    moved = 0
+    rows = list(TelecallerLeadSetup.objects.filter(source__iexact=old_name).select_related('branch'))
+    for branch in {r.branch_id: r.branch for r in rows}.values():
+        previous = snapshot(branch, old_name)
+        for row in [r for r in rows if r.branch_id == branch.id]:
+            if TelecallerLeadSetup.objects.filter(telecaller_id=row.telecaller_id, branch=branch,
+                                                  source=new_name).exists():
+                continue
+            row.source = new_name
+            row.save(update_fields=['source', 'updated_at'])
+            moved += 1
+        write_audit(branch, new_name, None, previous,
+                    f"Channel renamed '{old_name}' -> '{new_name}' in Master Setup -> Channels: rules follow it.")
+    return moved
 
 
 # ---------------------------------------------------------------- open leads of a telecaller

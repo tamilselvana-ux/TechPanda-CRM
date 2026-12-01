@@ -51,7 +51,7 @@ class AutoApplyFiltersTests(TestCase):
         )
 
         self.product = Product.objects.create(name="Full Stack Python", price=25000)
-        self.channel = Channel.objects.create(name="Google Ads", status="Active")
+        self.channel = Channel.objects.get_or_create(name="Google Ads", defaults={"status": "Active"})[0]
 
         now = timezone.now()
         # Lead 1: Anna Nagar, tc_anna, counselor_anna, NEW, TRAINING, Google Ads

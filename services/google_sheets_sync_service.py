@@ -331,7 +331,13 @@ def sync_connection(
             # lookup above also accepts "Source", which on the website sheet is the form / page).
             web_channel = sheet_channel_value(r, channel_val)
             website = sheet_website_source(web_channel, form_val, f"{connection.name} {connection.worksheet_name}")
-            row_source, row_source_detail = website if website else ('Google Sheets', '')
+            # The row's Channel column wins over the connection's default channel (SEO -> Google SEO,
+            # Ads -> Google Ads); the default is used only when the row is blank. Source and channel agree.
+            from leads.sources import sheet_row_source_channel
+            row_source, row_source_detail, row_channel_name, row_channel_how = sheet_row_source_channel(
+                row_channel=web_channel, other_channel=channel_val, website=website,
+                # only the connection's OWN channel may name the source (not the any-channel fallback)
+                default_channel_name=connection.channel.name if connection.channel_id else '')
             status_val = get_field_value(r, status_col, 'Status', 'Lead Status')
             notes_val = get_field_value(r, notes_col, 'Notes', 'Remarks', 'Comments / Questions', 'What you looking for?', 'What is your current status?', 'Comments', 'Feedback', 'குறிப்புகள்')
             gender_val = get_field_value(r, gender_col, 'Gender', 'Sex', 'பாலினம்')
@@ -405,11 +411,12 @@ def sync_connection(
             if product_val:
                 product_obj = Product.objects.filter(name__icontains=product_val).first()
 
+            from leads.sources import channel_for_source, lookup_channel
             channel_obj = default_channel
-            if channel_val:
-                c_found = Channel.objects.filter(name__icontains=channel_val).first()
-                if c_found:
-                    channel_obj = c_found
+            if row_channel_how == 'row':
+                channel_obj = channel_for_source(row_source) or default_channel
+            elif row_channel_how == 'lookup':
+                channel_obj = lookup_channel(row_channel_name) or default_channel
 
             counselor_obj = None
             if counselor_val:
