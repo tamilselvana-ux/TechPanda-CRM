@@ -12129,11 +12129,21 @@ def google_call_leads(request):
         )
 
     # Per-branch / per-number counts: calls (enquiries) and unique leads.
+    # Each enquiry matches at most one branch card (number first, else branch name when the
+    # number is blank). Whatever matches none goes on the "No branch" card, so
+    # All = sum of branch cards + No branch, and per branch: number rows + "no number" = card.
     branch_qs = {key: _google_call_branch_q(b) for key, b in GOOGLE_CALL_BRANCH_NUMBERS.items()}
+    any_branch_q = Q()
+    for bq in branch_qs.values():
+        any_branch_q |= bq
+    no_branch_q = ~any_branch_q
     agg = {}
     for k, bq in branch_qs.items():
         agg[f'b_{k}'] = Count('id', filter=bq)
         agg[f'bl_{k}'] = Count('lead_id', filter=bq, distinct=True)
+        agg[f'bb_{k}'] = Count('id', filter=bq & Q(google_call_number=''))
+    agg['b_none'] = Count('id', filter=no_branch_q)
+    agg['bl_none'] = Count('lead_id', filter=no_branch_q, distinct=True)
     for clean, info in ALL_GOOGLE_CALL_NUMBERS_MAP.items():
         nq = Q(google_call_number__in=[clean, info['formatted']])
         agg[f'n_{clean}'] = Count('id', filter=nq)
@@ -12149,6 +12159,7 @@ def google_call_leads(request):
             'name': b['branch_name'],
             'count': counts[f'b_{key}'],
             'leads': counts[f'bl_{key}'],
+            'no_number': counts[f'bb_{key}'],
             'numbers': [
                 {'clean': c, 'formatted': b['numbers'][i], 'count': counts[f'n_{c}'], 'leads': counts[f'nl_{c}']}
                 for i, c in enumerate(b['clean_numbers'])
@@ -12162,12 +12173,16 @@ def google_call_leads(request):
         gbranch = info['branch_key']
     elif gbranch in branch_qs:
         rows_qs = rows_qs.filter(branch_qs[gbranch])
+    elif gbranch == 'none':
+        rows_qs = rows_qs.filter(no_branch_q)
+        number = ''
     else:
         gbranch = ''
         number = ''
 
     rows_qs = rows_qs.select_related(
         'branch', 'lead', 'lead__branch', 'lead__assigned_telecaller', 'lead__assigned_counselor',
+        'lead__assigned_branch_head', 'lead__assigned_sales_head',
     ).order_by('-occurred_at', '-id')
 
     page = Paginator(rows_qs, 25).get_page(request.GET.get('page'))
@@ -12178,12 +12193,13 @@ def google_call_leads(request):
     return render(request, 'admin/google_call_leads.html', {
         'page': page,
         'branch_cards': branch_cards,
+        'no_branch_card': {'count': counts['b_none'], 'leads': counts['bl_none']},
         'total': counts['total'],
         'total_leads': counts['total_leads'],
         'q': q,
         'gbranch': gbranch,
         'number': number,
-        'selected_branch_name': GOOGLE_CALL_BRANCH_NUMBERS.get(gbranch, {}).get('branch_name', ''),
+        'selected_branch_name': 'No branch' if gbranch == 'none' else GOOGLE_CALL_BRANCH_NUMBERS.get(gbranch, {}).get('branch_name', ''),
         'selected_number_display': ALL_GOOGLE_CALL_NUMBERS_MAP.get(number, {}).get('formatted', ''),
         'status_filter': status_filter,
         'date_from': date_from,

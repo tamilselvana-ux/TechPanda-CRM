@@ -190,3 +190,136 @@ class MetaPhoneCleanupTests(TestCase):
         fb.refresh_from_db()
         self.assertEqual(fb.crm_result, "error")
         self.assertIn("No valid 10-digit Indian mobile", fb.crm_error)
+
+
+class LeadOwnerSummaryTests(TestCase):
+    """Owner shown on list pages: a person, the branch pool, or Unassigned - never just 'Assigned'."""
+
+    def setUp(self):
+        from leads.models import LeadOwnerType
+        self.OT = LeadOwnerType
+        self.branch, _ = Branch.objects.get_or_create(name="Velachery", defaults={"status": "Active"})
+        self.tc = User.objects.create_user(username="own_tc", password="x", role=UserRole.TELECALLER,
+                                           first_name="Karthik", last_name="B", branch=self.branch)
+        self.co = User.objects.create_user(username="own_co", password="x", role=UserRole.COUNSELOR,
+                                           first_name="Arshiya", last_name="Anjum", branch=self.branch)
+        self.sh = User.objects.create_user(username="own_sh", password="x", role=UserRole.SALES_HEAD,
+                                           first_name="Suga", last_name="T", branch=self.branch)
+
+    def _lead(self, phone, **kw):
+        return Lead.objects.create(name="Owner test", phone=phone, source="Google Call", branch=self.branch, **kw)
+
+    def test_counselor_owned_lead_shows_counselor_not_assigned(self):
+        ld = self._lead("9840066001", assigned_counselor=self.co, assigned_sales_head=self.sh,
+                        current_owner_type=self.OT.COUNSELOR, assignment_status="Assigned")
+        self.assertEqual(ld.owner_summary, {"name": "Arshiya Anjum", "kind": "Counselor", "title": ""})
+
+    def test_telecaller_owned_lead(self):
+        ld = self._lead("9840066002", assigned_telecaller=self.tc, current_owner_type=self.OT.TELECALLER)
+        self.assertEqual(ld.owner_summary["name"], "Karthik B")
+        self.assertEqual(ld.owner_summary["kind"], "Telecaller")
+
+    def test_owner_type_wins_when_both_set(self):
+        ld = self._lead("9840066003", assigned_telecaller=self.tc, assigned_counselor=self.co,
+                        current_owner_type=self.OT.COUNSELOR)
+        self.assertEqual(ld.owner_summary["name"], "Arshiya Anjum")
+
+    def test_pending_lead_shows_branch_pool(self):
+        ld = self._lead("9840066004", assigned_sales_head=self.sh, current_owner_type=self.OT.TELECALLER,
+                        assignment_status="Pending Assignment", pending_assignment_reason="No active telecallers")
+        o = ld.owner_summary
+        self.assertEqual(o["name"], "Pending · Velachery pool")
+        self.assertEqual(o["kind"], "Pool")
+        self.assertIn("No active telecallers", o["title"])
+        self.assertIn("Suga T", o["title"])
+
+    def test_nobody_is_unassigned(self):
+        ld = self._lead("9840066005", current_owner_type=self.OT.UNASSIGNED, assignment_status="Assigned")
+        self.assertEqual(ld.owner_summary["name"], "Unassigned")
+
+
+class GoogleCallCardsAddUpTests(TestCase):
+    """All = sum of branch cards + No branch; per branch: numbers + 'no number recorded' = card."""
+
+    def setUp(self):
+        self.tn, _ = Branch.objects.get_or_create(name="T. Nagar", defaults={"status": "Active"})
+        self.vel, _ = Branch.objects.get_or_create(name="Velachery", defaults={"status": "Active"})
+        self.admin = User.objects.create_user(username="cards_admin", password="x", role=UserRole.ADMIN)
+        now = timezone.now()
+        mk = lambda phone, **kw: Lead.objects.create(name="Card test", phone=phone, source="Google Call", **kw)
+        l1, l2, l3, l4 = mk("9840077001", branch=self.tn), mk("9840077002", branch=self.vel), mk("9840077003"), mk("9840077004")
+        E = lambda lead, **kw: LeadEnquiry.objects.create(lead=lead, source=EnquirySource.GOOGLE_CALL, occurred_at=now, **kw)
+        E(l1, google_call_number="+91 98846 78282", branch=self.tn, provider_event_id="c1")    # T. Nagar by number
+        E(l1, google_call_number="+91 89258 75467", branch=self.tn, provider_event_id="c2")    # T. Nagar 2nd number
+        E(l2, branch=self.vel, provider_event_id="c3")                                        # Velachery by name, no number
+        E(l3, provider_event_id="c4")                                                         # no number, no branch
+        E(l4, provider_event_id="c5")                                                         # no number, no branch
+        E(l4, provider_event_id="c6")                                                         # repeat call, same lead
+
+    def test_cards_add_up_and_no_branch_card(self):
+        self.client.force_login(self.admin)
+        resp = self.client.get(reverse("google_call_leads"))
+        ctx = resp.context
+        self.assertEqual(ctx["total"], 6)
+        self.assertEqual(ctx["no_branch_card"], {"count": 3, "leads": 2})
+        self.assertEqual(sum(c["count"] for c in ctx["branch_cards"]) + ctx["no_branch_card"]["count"], ctx["total"])
+        cards = {c["key"]: c for c in ctx["branch_cards"]}
+        self.assertEqual(cards["t_nagar"]["count"], 2)
+        self.assertEqual([n["count"] for n in cards["t_nagar"]["numbers"]], [1, 1])
+        self.assertEqual(cards["velachery"]["count"], 1)
+        self.assertEqual(cards["velachery"]["no_number"], 1)
+        for c in ctx["branch_cards"]:
+            self.assertEqual(sum(n["count"] for n in c["numbers"]) + c["no_number"], c["count"], c["key"])
+        self.assertContains(resp, "No branch")
+
+        resp = self.client.get(reverse("google_call_leads"), {"gbranch": "none"})
+        self.assertEqual(len(resp.context["page"].object_list), 3)
+        self.assertContains(resp, "Branch: No branch")
+
+
+def _owner_rows(branch, n, start=0):
+    """n leads owned by n different branch heads / sales heads (worst case for owner lookups)."""
+    from leads.models import LeadOwnerType
+    leads = []
+    for i in range(start, start + n):
+        u = User.objects.create_user(username=f"qc_owner_{i}", password="x", branch=branch,
+                                     role=UserRole.BRANCH_HEAD if i % 3 == 0 else UserRole.SALES_HEAD,
+                                     first_name="Owner", last_name=str(i))
+        kw = ({"assigned_branch_head": u, "current_owner_type": LeadOwnerType.BRANCH_HEAD} if i % 3 == 0 else
+              {"assigned_sales_head": u, "current_owner_type": LeadOwnerType.SALES_HEAD} if i % 3 == 1 else
+              {"assigned_sales_head": u, "assignment_status": "Pending Assignment"})
+        leads.append(Lead.objects.create(name=f"QC {i}", phone=f"98400{88000 + i}", source="Google Call",
+                                         branch=branch, **kw))
+    return leads
+
+
+class GoogleCallPageQueryCountTests(TestCase):
+    """Owner names must not cost one query per row (owner_summary + select_related)."""
+
+    def setUp(self):
+        self.branch, _ = Branch.objects.get_or_create(name="Velachery", defaults={"status": "Active"})
+        self.admin = User.objects.create_user(username="qc_admin", password="x", role=UserRole.ADMIN)
+        self.client.force_login(self.admin)
+
+    def _add_enquiries(self, leads):
+        for ld in leads:
+            LeadEnquiry.objects.create(lead=ld, source=EnquirySource.GOOGLE_CALL, occurred_at=timezone.now(),
+                                       google_call_number="+91 98846 78383", provider_event_id=f"qc-{ld.pk}")
+
+    def _count(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.client.get(reverse("google_call_leads"))
+        with CaptureQueriesContext(connection) as ctx:
+            resp = self.client.get(reverse("google_call_leads"))
+        self.assertEqual(resp.status_code, 200)
+        return len(ctx.captured_queries), resp
+
+    def test_query_count_does_not_grow_with_rows(self):
+        self._add_enquiries(_owner_rows(self.branch, 1))
+        one, _ = self._count()
+        self._add_enquiries(_owner_rows(self.branch, 24, start=1))
+        many, resp = self._count()
+        self.assertEqual(len(resp.context["page"].object_list), 25)
+        self.assertEqual(many, one, f"1 row: {one} queries, 25 rows: {many} queries (N+1 on owners)")
+        self.assertContains(resp, "Owner 24")

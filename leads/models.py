@@ -359,6 +359,45 @@ class Lead(models.Model):
         return ''
 
     @property
+    def owner_summary(self) -> dict:
+        """
+        Who owns this lead, for list pages: {'name', 'kind', 'title'}.
+
+        assignment_status alone is not an owner ("Assigned" is also set for counselor-owned
+        leads), so resolve the actual person: the current owner type's user first, then
+        telecaller > counselor > branch head > sales head. A lead waiting in its branch
+        allocation pool shows "Pending · <branch> pool"; nothing at all -> "Unassigned".
+        Select-related assigned_telecaller / assigned_counselor / assigned_branch_head /
+        assigned_sales_head / branch to avoid extra queries.
+        """
+        def person(user, kind):
+            return {'name': user.get_full_name() or user.username, 'kind': kind, 'title': ''}
+
+        by_type = {
+            LeadOwnerType.TELECALLER: (self.assigned_telecaller_id, 'assigned_telecaller', 'Telecaller'),
+            LeadOwnerType.COUNSELOR: (self.assigned_counselor_id, 'assigned_counselor', 'Counselor'),
+            LeadOwnerType.BRANCH_HEAD: (self.assigned_branch_head_id, 'assigned_branch_head', 'Branch head'),
+            LeadOwnerType.SALES_HEAD: (self.assigned_sales_head_id, 'assigned_sales_head', 'Sales head'),
+        }
+        current = by_type.get(self.current_owner_type)
+        if current and current[0]:
+            return person(getattr(self, current[1]), current[2])
+        for user_id, attr, kind in (by_type[LeadOwnerType.TELECALLER], by_type[LeadOwnerType.COUNSELOR],
+                                    by_type[LeadOwnerType.BRANCH_HEAD]):
+            if user_id:
+                return person(getattr(self, attr), kind)
+        if str(self.assignment_status or '').lower().startswith('pending'):
+            branch = self.branch.name if self.branch_id else 'no branch'
+            title = self.pending_assignment_reason or 'Waiting for branch allocation'
+            if self.assigned_sales_head_id:
+                sh = self.assigned_sales_head
+                title += f" (sales head: {sh.get_full_name() or sh.username})"
+            return {'name': f"Pending · {branch} pool", 'kind': 'Pool', 'title': title}
+        if self.assigned_sales_head_id:
+            return person(self.assigned_sales_head, 'Sales head')
+        return {'name': 'Unassigned', 'kind': '', 'title': ''}
+
+    @property
     def has_duplicate_attempts(self):
         """Returns True if this lead has actual incoming duplicate touches (excluding initial creation)."""
         if hasattr(self, '_prefetched_objects_cache') and 'duplicate_records' in self._prefetched_objects_cache:
