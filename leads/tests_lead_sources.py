@@ -286,15 +286,28 @@ class SourceDisplayAndReportTests(TestCase):
         self.assertEqual(normalize_lead_source("Google Call"), "Google Call")
         self.assertEqual(normalize_lead_source("Google SEO"), "Website")
 
-    def test_lead_list_shows_source_detail_and_filters(self):
+    def test_lists_show_source_tag_not_detail_and_filters(self):
         admin = User.objects.create_user(username="src_admin", password="x", role=UserRole.ADMIN)
         self.client.force_login(admin)
         ads = Channel.objects.create(name="Google Ads")
-        Lead.objects.create(name="Zeta WebAds Person", phone="9840080011", source="Google Ads", source_detail="Home popup")
+        web = Lead.objects.create(name="Zeta WebAds Person", phone="9840080011", source="Google Ads",
+                                  source_detail="Home counsel zq")
         Lead.objects.create(name="Zeta Caller Person", phone="9840080012", source="Google Call", channel=ads)
+        # Lead lists show the source tag, never the source detail.
+        for url_name in ("admin_leads_list", "admin_new_leads"):
+            resp = self.client.get(reverse(url_name))
+            self.assertEqual(resp.status_code, 200, url_name)
+            self.assertContains(resp, "Zeta WebAds Person")
+            self.assertNotContains(resp, "Home counsel zq")
         resp = self.client.get(reverse("admin_leads_list"))
-        self.assertContains(resp, "Home popup")
+        self.assertContains(resp, ">Google Ads</span>")
         self.assertContains(resp, '<option value="Google Ads"')
+        # The detail is still saved and shown on the lead detail page.
+        web.refresh_from_db()
+        self.assertEqual(web.source_detail, "Home counsel zq")
+        detail = self.client.get(reverse("admin_lead_detail", args=[web.pk]))
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "Home counsel zq")
         resp = self.client.get(reverse("admin_leads_list"), {"source": "Google Ads"})
         self.assertContains(resp, "Zeta WebAds Person")
         self.assertNotContains(resp, "Zeta Caller Person")
