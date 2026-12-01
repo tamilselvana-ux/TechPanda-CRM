@@ -242,6 +242,21 @@ def find_duplicate_candidates(phone=None, email=None, name=None, branch=None, pr
     return list(candidates.values())
 
 
+def phone_match_variants(ten: str) -> list:
+    """
+    Every stored form of one 10-digit Indian number: '9876543210', '09876543210', '919876543210',
+    '+919876543210' and the broken '+98765432100' that spreadsheet number cells produced before the
+    ".0" fix. Used for duplicate matching so a re-synced row always finds the existing lead.
+    """
+    ten = str(ten or '')[-10:]
+    if len(ten) != 10 or not ten.isdigit():
+        return [ten] if ten else []
+    variants = [ten, f"0{ten}", f"91{ten}", f"+91{ten}"]
+    if ten[0] in '6789':
+        variants.append(f"+{ten}0")
+    return variants
+
+
 def find_duplicate_lead(phone=None, email=None, name=None, exclude_id=None):
     """
     Checks whether a matching lead already exists in the CRM.
@@ -250,8 +265,7 @@ def find_duplicate_lead(phone=None, email=None, name=None, exclude_id=None):
     """
     clean_phone = normalize_phone(phone)
     clean_email = normalize_email(email)
-
-    qs = Lead.objects.all()
+    qs = Lead.objects.exclude(is_deleted=True).order_by('id')   # oldest (the original) first
     if exclude_id:
         qs = qs.exclude(id=exclude_id)
 
@@ -265,8 +279,11 @@ def find_duplicate_lead(phone=None, email=None, name=None, exclude_id=None):
                 return lead_by_phone
         elif len(clean_phone) >= 10:
             target_10 = clean_phone[-10:]
-            # Priority 1: Exact match on normalized_phone
-            lead_by_phone = qs.filter(normalized_phone=target_10).first()
+            # Priority 1: any stored form of this number (10-digit, +91, 91, 0-prefixed, broken "+...0")
+            variants = phone_match_variants(target_10)
+            lead_by_phone = qs.filter(
+                Q(normalized_phone__in=variants) | Q(phone__in=variants) | Q(alternate_phone__in=variants)
+            ).first()
             if not lead_by_phone:
                 lead_by_phone = qs.filter(
                     (Q(phone=clean_phone) | Q(phone__endswith=target_10) | Q(alternate_phone__endswith=target_10))
@@ -800,8 +817,16 @@ def process_spreadsheet_row_duplicate_rules(row_data, headers=None, connection=N
     email = get_val('email')
     branch_str = get_val('branch', 'location', 'center', 'city')
     notes_str = get_val('notes', 'remarks', 'query', 'course', 'product')
-
-    source_label = connection.name if connection else 'Google Sheets'
+    # Phone is always stored normalised ("8778951135.0" -> "8778951135").
+    if phone and not str(phone).startswith('NoPhone-'):
+        phone = normalize_phone(phone) or phone
+    # Source follows the website rule (Google SEO / Google Ads / Website), never the connection name.
+    from .sources import sheet_channel_value, sheet_form_value, sheet_website_source
+    sheet_channel = sheet_channel_value(row_dict)
+    sheet_form = sheet_form_value(row_dict)
+    sheet_name = f"{connection.name} {connection.worksheet_name}" if connection else ''
+    website = sheet_website_source(sheet_channel, sheet_form, sheet_name)
+    source_label, source_detail = website if website else ('Google Sheets', '')
 
     # Skip completely empty trailing rows
     if not name and not phone and not email:
@@ -820,14 +845,19 @@ def process_spreadsheet_row_duplicate_rules(row_data, headers=None, connection=N
 
     row_idx = row_dict.get('_row_index', 0)
     row_id = ''
+    candidate_row_ids = []
     if connection:
-        row_id = f"{connection.spreadsheet_id}_{connection.worksheet_name or 'Sheet1'}_row_{row_idx}"
-
+        # Same identifier the sheet sync uses (with the tab gid), plus the legacy one without it,
+        # so rows the sync already imported are recognised here too.
+        gid_part = getattr(connection, 'gid', None) or '0'
+        ws = connection.worksheet_name or 'Sheet1'
+        row_id = f"{connection.spreadsheet_id}_{gid_part}_{ws}_row_{row_idx}"
+        candidate_row_ids = [row_id, f"{connection.spreadsheet_id}_{ws}_row_{row_idx}"]
     # Check if already processed
     if connection and row_id:
         existing_mapping = GoogleSheetRowMapping.objects.filter(
             connection=connection,
-            row_identifier=row_id
+            row_identifier__in=candidate_row_ids
         ).select_related('lead').first()
         if existing_mapping:
             return (existing_mapping.lead, False, None)
@@ -861,8 +891,8 @@ def process_spreadsheet_row_duplicate_rules(row_data, headers=None, connection=N
     for k, v in row_dict.items():
         if not str(k).startswith('_'):
             clean_payload[str(k)] = str(v) if v is not None else ''
-
-    source_label = connection.name if connection else 'Google Sheets'
+    clean_payload['sheet_channel'] = sheet_channel
+    clean_payload['sheet_form'] = sheet_form
 
     # Check for existing lead by details
     existing_lead = find_duplicate_lead(phone=phone, email=email, name=name)
@@ -983,9 +1013,11 @@ def process_spreadsheet_row_duplicate_rules(row_data, headers=None, connection=N
             branch=incoming_branch,
             channel=channel,
             source=source_label,
+            source_detail=source_detail,
             is_offline=True,
             status=LeadStatus.NEW,
-            notes=notes_str or f"Imported from {source_label}"
+            notes=notes_str or f"Imported from {connection.name if connection else source_label}",
+            custom_fields={k: v for k, v in (('sheet_channel', sheet_channel), ('sheet_form', sheet_form)) if v},
         )
 
         assign_lead_to_branch_telecaller(new_lead, branch=incoming_branch, source=source_label, triggered_by=user)
