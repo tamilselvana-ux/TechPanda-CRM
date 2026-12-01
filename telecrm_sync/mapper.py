@@ -604,17 +604,77 @@ def resolve_crm_status(raw_status: Any, status_id: Any = "") -> str:
 
 
 def determine_lead_source_and_platform(actions: Optional[List[Dict[str, Any]]]) -> Tuple[str, str, Optional[str]]:
+    """Backward-compatible (source, platform, inferred_branch); see determine_lead_source_details()."""
+    source, platform, branch, _detail = determine_lead_source_details(actions)
+    return source, platform, branch
+
+
+# A TeleCRM capture note ("Lead Source: ...") counts as the creating capture when it is the
+# first action or comes within this long after it.
+CAPTURE_NOTE_WINDOW_MS = 10 * 60 * 1000
+
+
+def _platform_for_source(source: str) -> str:
+    s = (source or '').lower()
+    if 'whatsapp' in s:
+        return "whatsapp"
+    if s in ('google seo', 'google ads'):
+        return "google"
+    return "other"
+
+
+def determine_lead_source_details(actions: Optional[List[Dict[str, Any]]]) -> Tuple[str, str, Optional[str], str]:
     """
-    Determines Lead.source, Lead.platform, and optionally an inferred branch name
-    from the earliest chronological action associated with the lead.
+    (Lead.source, Lead.platform, inferred branch name, Lead.source_detail) from the lead's
+    earliest TeleCRM actions.
+
+    - Facebook / WhatsApp first action: unchanged ("Facebook", "Meta Ads", "WhatsApp").
+    - TeleCRM capture note "Lead Source: <label>": TeleCRM's own label without its variable part
+      ("Whatsapp Number" + number, "Excel import" + file name, "Call Logs", ...); website form
+      captures become "Google SEO" / "Google Ads" / "Website" with the page / form as detail.
+    - Otherwise "Manual" (added by a staff member) or "TeleCRM".
     """
+    from leads.sources import clean_text, parse_note_fields, telecrm_note_source
+
     if not actions:
-        return "TeleCRM", "other", None
+        return "TeleCRM", "other", None, ""
 
     sorted_actions = sorted(
         actions,
         key=lambda a: int(a.get("creationTimestamp") or 0)
     )
+    first = sorted_actions[0]
+    a_type = str(first.get("type", "")).upper()
+
+    # The creating capture note: first action, or a "Lead Source" note right after it.
+    t0 = int(first.get("creationTimestamp") or 0)
+    capture_text = None
+    for action in sorted_actions:
+        if int(action.get("creationTimestamp") or 0) - t0 > CAPTURE_NOTE_WINDOW_MS:
+            break
+        if parse_note_fields(action.get("text")).get("lead source"):
+            capture_text = action.get("text")
+            break
+
+    if a_type in ("FACEBOOK", "INCOMING_WHATSAPP_MSG", "OUTGOING_WHATSAPP_MSG"):
+        # Facebook / WhatsApp captures keep "Facebook" / "Meta Ads" / "WhatsApp"; TeleCRM's own
+        # label (e.g. "Whatsapp Number: 916374955931") is kept verbatim as the detail.
+        source, platform, branch = _legacy_source_and_platform(sorted_actions)
+        label = clean_text(parse_note_fields(capture_text).get("lead source", "")) if capture_text else ""
+        return source, platform, branch, label[:255]
+
+    if capture_text:
+        parsed = telecrm_note_source(capture_text)
+        if parsed and parsed[0]:
+            source, detail = parsed
+            return source, _platform_for_source(source), None, detail
+
+    source, platform, branch = _legacy_source_and_platform(sorted_actions)
+    return source, platform, branch, ""
+
+
+def _legacy_source_and_platform(sorted_actions: List[Dict[str, Any]]) -> Tuple[str, str, Optional[str]]:
+    """Original first-action rules (sorted_actions must be non-empty and sorted by time)."""
     first = sorted_actions[0]
     a_type = str(first.get("type", "")).upper()
 
@@ -737,7 +797,7 @@ def ingest_or_merge_lead(
     modified_dt = ms_to_datetime(modified_ms) or timezone.now()
 
     # Determine lead origin and possible inferred branch from earliest action
-    derived_source, derived_platform, inferred_branch = determine_lead_source_and_platform(actions)
+    derived_source, derived_platform, inferred_branch, derived_detail = determine_lead_source_details(actions)
     resolved_product = resolve_product_from_text(raw_course)
     target_status = resolve_crm_status(raw_status)
 
@@ -1028,6 +1088,7 @@ def ingest_or_merge_lead(
                 current_owner_type=current_owner_type,
                 assignment_status=assignment_status,
                 source=derived_source,
+                source_detail=derived_detail,
                 platform=derived_platform,
                 custom_fields=custom_fields,
                 telecrm_status_id=raw_status_id[:64],

@@ -867,14 +867,10 @@
  </div>
  <select name="source" class="form-select form-select-sm condition-input" onchange="fetchLiveFilteredCount()" style="font-size: 0.82rem; background: #ffffff;">
  <option value="">All Sources</option>
- <option value="TeleCRM" {% if source_filter == 'TeleCRM' %}selected{% endif %}>TeleCRM</option>
- <option value="Facebook" {% if source_filter == 'Facebook' %}selected{% endif %}>Facebook</option>
- <option value="WhatsApp" {% if source_filter == 'WhatsApp' %}selected{% endif %}>WhatsApp</option>
- <option value="Meta Ads" {% if source_filter == 'Meta Ads' %}selected{% endif %}>Meta Ads</option>
- <option value="Phone" {% if source_filter == 'Phone' %}selected{% endif %}>Phone</option>
- <option value="Manual" {% if source_filter == 'Manual' %}selected{% endif %}>Manual</option>
- <option value="Walk-in" {% if source_filter == 'Walk-in' %}selected{% endif %}>Walk-in</option>
- <option value="Website" {% if source_filter == 'Website' %}selected{% endif %}>Website</option>
+ {% for src in available_sources %}
+ <option value="{{ src }}" {% if source_filter == src %}selected{% endif %}>{{ src }}</option>
+ {% endfor %}
+ {% if source_filter and source_filter not in available_sources %}<option value="{{ source_filter }}" selected>{{ source_filter }}</option>{% endif %}
  </select>
  </div>
 
@@ -1105,10 +1101,10 @@
  {% if ld.branch %}
  <span style="background: #f1f5f9; color: #334155; padding: 1px 6px; border-radius: 4px; font-size: 0.72rem;">{{ ld.branch.name }}</span>
  {% endif %}
- {% if ld.channel %}
+ {% if ld.source and ld.source != 'Manual Entry' and ld.source != 'Telecaller Entry' and ld.source != 'Manual' %}
+ <span style="background: {% if ld.source == 'TeleCRM' %}#e0f2fe; color: #0284c7; font-weight: 600; border: 1px solid #bae6fd{% else %}#eef2ff; color: #4338ca{% endif %}; padding: 1px 6px; border-radius: 4px; font-size: 0.72rem;"{% if ld.channel %} title="Channel: {{ ld.channel.name }}"{% endif %}>{{ ld.source }}</span>{% if ld.source_detail %}<br><span style="color: #94a3b8; font-size: 0.7rem;" title="{{ ld.source_detail }}">{{ ld.source_detail|truncatechars:40 }}</span>{% endif %}
+ {% elif ld.channel %}
  <span style="background: #eef2ff; color: #4338ca; padding: 1px 6px; border-radius: 4px; font-size: 0.72rem;">{{ ld.channel.name }}</span>
- {% elif ld.source and ld.source != 'Manual Entry' and ld.source != 'Telecaller Entry' and ld.source != 'Manual' %}
- <span style="background: {% if ld.source == 'TeleCRM' %}#e0f2fe; color: #0284c7; font-weight: 600; border: 1px solid #bae6fd{% else %}#f8fafc; color: #64748b{% endif %}; padding: 1px 6px; border-radius: 4px; font-size: 0.72rem;">{{ ld.source }}</span>
  {% endif %}
  {% if ld.has_duplicate_attempts %}
  <button type="button" onclick="openDuplicateModal('{{ ld.pk }}')" style="background: #fffbeb; color: #b45309; border: 1px solid #fde68a; border-radius: 4px; font-size: 0.7rem; padding: 1px 5px; cursor: pointer; font-weight: 600;" title="Duplicate attempt detected">Dup</button>

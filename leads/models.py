@@ -168,6 +168,10 @@ class Lead(models.Model):
     )
     notes = models.TextField(blank=True, default='')
     source = models.CharField(max_length=50, default='Manual', blank=True, db_index=True)
+    source_detail = models.CharField(
+        max_length=255, blank=True, default='', db_default='',
+        help_text="Sub-source: website page / form name, WhatsApp number, Excel file name...",
+    )
     PLATFORM_CHOICES = (
         ('facebook', 'Facebook'),
         ('instagram', 'Instagram'),
@@ -892,7 +896,8 @@ def normalize_lead_source(src: str, platform: str = '') -> str:
         return 'Facebook'
     if 'sheet' in sl:
         return 'Google Sheets'
-    if 'google call' in sl or 'call' in sl:
+    # TeleCRM "Call Logs" is not a Google Ads call (it was stored as "Phone" before).
+    if 'google call' in sl or ('call' in sl and 'call log' not in sl):
         return 'Google Call'
     if 'web' in sl or 'google ad' in sl or 'seo' in sl:
         return 'Website'

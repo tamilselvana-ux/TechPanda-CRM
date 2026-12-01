@@ -40,6 +40,8 @@ def enquiry_source_for(source='', channel_name='', platform='') -> str:
             return None
         if 'google call' in text:
             return EnquirySource.GOOGLE_CALL
+        if 'google seo' in text or 'google ads' in text or 'google ad' == text:
+            return EnquirySource.WEBSITE
         if any(k in text for k in ('facebook', 'instagram', 'meta')):
             return EnquirySource.META
         if 'telecrm' in text:
@@ -79,6 +81,7 @@ class LeadEnquiry(models.Model):
         related_name='lead_enquiries',
     )
     google_call_number = models.CharField(max_length=50, blank=True, default='', db_default='', db_index=True)
+    source_detail = models.CharField(max_length=255, blank=True, default='', db_default='')
     provider_event_id = models.CharField(max_length=128, blank=True, default='', db_default='', db_index=True)
     is_new_lead = models.BooleanField(default=False, db_default=False)
     duplicate_record = models.ForeignKey(

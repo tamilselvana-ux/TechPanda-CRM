@@ -293,6 +293,15 @@ def sync_connection(
             product_val = get_field_value(r, product_col, 'Product', 'Course', 'Wat course are you looking for ?', 'What course are you looking for?', 'Courses', 'Interested Course', 'படிப்பு')
             branch_val = get_field_value(r, branch_col, 'Branch', 'City', 'Preferred Branch', 'Location', 'Center', 'கிளை')
             channel_val = get_field_value(r, channel_col, 'Channel', 'Lead Source', 'Source', 'Platform')
+            # Website form rows: channel "SEO" / "Ads" + form / page name -> Google SEO / Google Ads /
+            # Website, with the form / page text as source_detail. Other sheets stay "Google Sheets".
+            from leads.sources import sheet_channel_value, sheet_form_value, sheet_website_source
+            form_val = sheet_form_value(r)
+            # Website channel from the sheet's own "Channel" column when it has one (the generic
+            # lookup above also accepts "Source", which on the website sheet is the form / page).
+            web_channel = sheet_channel_value(r, channel_val)
+            website = sheet_website_source(web_channel, form_val, f"{connection.name} {connection.worksheet_name}")
+            row_source, row_source_detail = website if website else ('Google Sheets', '')
             status_val = get_field_value(r, status_col, 'Status', 'Lead Status')
             notes_val = get_field_value(r, notes_col, 'Notes', 'Remarks', 'Comments / Questions', 'What you looking for?', 'What is your current status?', 'Comments', 'Feedback', 'குறிப்புகள்')
             gender_val = get_field_value(r, gender_col, 'Gender', 'Sex', 'பாலினம்')
@@ -549,6 +558,8 @@ def sync_connection(
 
                 row_payload = dict(r)
                 row_payload.update(mapped_snapshot)
+                row_payload['sheet_channel'] = web_channel
+                row_payload['sheet_form'] = form_val
                 if unmapped_answers:
                     row_payload['all_answers'] = unmapped_answers
 
@@ -558,7 +569,8 @@ def sync_connection(
                     clean_phone = phone_val if p10 else (phone_val or f"NoPhone-{connection.id}-{row_idx}")
                     intake_res = CentralizedLeadIntakeService.ingest(
                         phone=clean_phone,
-                        source='Google Sheets',
+                        source=row_source,
+                        source_detail=row_source_detail,
                         channel_name=channel_obj.name if channel_obj else 'Google Sheets',
                         name=name_val or f"{connection.name} Lead",
                         email=email_val,
@@ -630,6 +642,11 @@ def sync_connection(
                             logger.info(f"Call history intake note: {e}")
                     if location_val:
                         t_custom['location'] = location_val
+                    # Keep the raw channel / form cells (they used to be lost after Channel lookup).
+                    if web_channel and 'sheet_channel' not in t_custom:
+                        t_custom['sheet_channel'] = web_channel
+                    if form_val and 'sheet_form' not in t_custom:
+                        t_custom['sheet_form'] = form_val
                     if unmapped_answers:
                         t_custom['all_answers'] = unmapped_answers
                     target_lead.custom_fields = t_custom

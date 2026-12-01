@@ -126,7 +126,7 @@
           <td>
             <span class="badge" style="background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; font-size: 0.75rem;">
               {% if ld.source %}{{ ld.source }}{% elif ld.channel %}{{ ld.channel.name }}{% else %}Manual{% endif %}
-            </span>
+            </span>{% if ld.source_detail %}<br><span style="color: #94a3b8; font-size: 0.7rem;" title="{{ ld.source_detail }}">{{ ld.source_detail|truncatechars:40 }}</span>{% endif %}
           </td>
           <td style="white-space: nowrap;">
             {% if ld.google_call_number_display %}

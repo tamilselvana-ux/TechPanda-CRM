@@ -140,6 +140,19 @@ def _parse_filter_datetime(val_str, is_end=False):
         return None
 
 
+def _source_filter_q(value):
+    """
+    Lead source filter. Matches Lead.source; the channel name is only used for leads without a
+    source, so e.g. "Google Ads" no longer pulls in Google Call leads (whose channel is "Google Ads").
+    """
+    return Q(source__icontains=value) | (Q(source='') & Q(channel__name__icontains=value))
+
+
+def _available_sources():
+    """Distinct lead sources for filter dropdowns (variable parts live in source_detail)."""
+    return sorted(set(Lead.objects.exclude(source='').values_list('source', flat=True).distinct()[:200]), key=str.lower)
+
+
 def _apply_google_call_filter(leads_qs, request):
     """Filter leads by the ?google_call_number= param (number or branch name)."""
     google_call_filter = request.GET.get('google_call_number', '').strip()
@@ -651,7 +664,7 @@ def admin_leads_list(request):
 
     if source_filter:
 
-        leads_qs = leads_qs.filter(Q(source__icontains=source_filter) | Q(channel__name__icontains=source_filter))
+        leads_qs = leads_qs.filter(_source_filter_q(source_filter))
 
     if channel_filter:
 
@@ -813,7 +826,7 @@ def admin_leads_list(request):
 
     from .models import LeadCategory
 
-    available_sources = list(Lead.objects.exclude(source='').values_list('source', flat=True).distinct()[:20])
+    available_sources = _available_sources()
 
 
 
@@ -1110,7 +1123,7 @@ def admin_new_leads(request):
 
     if source_filter:
 
-        leads_qs = leads_qs.filter(Q(source__icontains=source_filter) | Q(channel__name__icontains=source_filter))
+        leads_qs = leads_qs.filter(_source_filter_q(source_filter))
 
     if date_from:
 
@@ -1180,7 +1193,7 @@ def admin_new_leads(request):
 
     counselors = User.objects.filter(role=UserRole.COUNSELOR, is_active=True)
 
-    available_sources = list(Lead.objects.exclude(source='').values_list('source', flat=True).distinct()[:20])
+    available_sources = _available_sources()
 
 
 
@@ -8898,7 +8911,7 @@ def export_leads_csv(request):
 
         source = request.GET.get('source', '').strip()
         if source:
-            qs = qs.filter(Q(source__icontains=source) | Q(channel__name__icontains=source))
+            qs = qs.filter(_source_filter_q(source))
 
         product = request.GET.get('product', '').strip()
         if product:

@@ -323,7 +323,7 @@ _ENQUIRY_NEW_ACTIONS = {'CREATED_NEW'}
 
 
 def _record_enquiry(result, *, source, channel_name, platform, branch, google_call_number,
-                    data_payload, provider_event_id, incoming_timestamp,
+                    data_payload, provider_event_id, incoming_timestamp, source_detail='',
                     facebook_lead=None, call=None, enquiry_source=None, enquiry_payload=None):
     """Write one LeadEnquiry for an intake result. Never raises (never blocks lead intake)."""
     if result is None or result.lead is None or result.action_taken == 'IDEMPOTENT_IGNORED':
@@ -348,6 +348,7 @@ def _record_enquiry(result, *, source, channel_name, platform, branch, google_ca
                 occurred_at=incoming_timestamp or timezone.now(),
                 branch=enq_branch,
                 google_call_number=num[:50],
+                source_detail=str(source_detail or '').strip()[:255],
                 provider_event_id=str(provider_event_id or '').strip()[:128],
                 is_new_lead=result.action_taken in _ENQUIRY_NEW_ACTIONS,
                 duplicate_record=result.duplicate_record,
@@ -390,6 +391,7 @@ def intake_lead(
         data_payload=kwargs.get('data_payload'),
         provider_event_id=kwargs.get('provider_event_id'),
         incoming_timestamp=enquiry_occurred_at or kwargs.get('incoming_timestamp'),
+        source_detail=kwargs.get('source_detail', ''),
         facebook_lead=facebook_lead,
         call=call,
         enquiry_source=enquiry_source,
@@ -418,6 +420,7 @@ def _intake_lead_impl(
     token_number=None,
     platform=None,
     google_call_number='',
+    source_detail='',
 ):
     """
     Centralized cross-source lead intake and duplicate governance engine.
@@ -1018,6 +1021,7 @@ def _intake_lead_impl(
                     token_number=token_number or '',
                     google_call_number=clean_google_call_num,
                     branch_source=new_branch_source,
+                    source_detail=str(source_detail or '').strip()[:255],
                 )
         except IntegrityError:
             existing_lead = None
@@ -1130,6 +1134,7 @@ class CentralizedLeadIntakeService:
         center_visit_date=None,
         visitor_status=None,
         token_number=None,
+        source_detail='',
     ) -> IntakeResult:
         return intake_lead(
             phone=phone,
@@ -1148,4 +1153,5 @@ class CentralizedLeadIntakeService:
             center_visit_date=center_visit_date,
             visitor_status=visitor_status,
             token_number=token_number,
+            source_detail=source_detail,
         )

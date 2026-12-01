@@ -46,6 +46,7 @@
           {% endif %}
           {% if lead.source %}
             <span class="badge" style="background:#e0e7ff; color:#3730a3; margin-left:4px;">{{ lead.source }}</span>
+            {% if lead.source_detail %}<span style="color: var(--text-muted); font-size: 0.8rem; margin-left: 4px;" title="Source detail">{{ lead.source_detail }}</span>{% endif %}
           {% endif %}
         </span>
 

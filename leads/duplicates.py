@@ -11,6 +11,26 @@ from branches.models import Branch
 from activities.utils import log_activity
 
 
+_SHEET_FLOAT_RE = re.compile(r'^(\+?\d+)\.0+$')
+_SHEET_SCI_RE = re.compile(r'^\+?\d(?:\.\d+)?[eE]\+?\d{1,2}$')
+
+
+def _strip_spreadsheet_number(raw: str) -> str:
+    """'8190956764.0' -> '8190956764'; '8.190956764E9' -> '8190956764'. Anything else unchanged."""
+    m = _SHEET_FLOAT_RE.match(raw)
+    if m:
+        return m.group(1)
+    if _SHEET_SCI_RE.match(raw):
+        from decimal import Decimal, InvalidOperation
+        try:
+            value = Decimal(raw.lstrip('+'))
+        except InvalidOperation:
+            return raw
+        if value == value.to_integral_value():
+            return ('+' if raw.startswith('+') else '') + str(int(value))
+    return raw
+
+
 def normalize_phone(phone):
     """
     Normalizes a phone number.
@@ -28,6 +48,11 @@ def normalize_phone(phone):
 
     # Strip URI prefixes common in Facebook Lead Ads and sheets (e.g., 'p:+91...', 'tel:+91...', 'ph:...')
     raw = re.sub(r'^(?:p|tel|phone|ph)\s*:\s*', '', raw, flags=re.IGNORECASE).strip()
+
+    # Spreadsheet number cells: Google Sheets returns a phone stored as a number as a float
+    # ("8190956764.0", "8.190956764E9"). Without this the ".0" became an 11th digit and
+    # "7339123649.0" was stored as the foreign number "+73391236490".
+    raw = _strip_spreadsheet_number(raw)
 
     # Convert international dialing prefix '00' to '+'
     if raw.startswith('00'):
