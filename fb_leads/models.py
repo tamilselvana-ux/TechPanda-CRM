@@ -162,5 +162,47 @@ class FacebookLead(models.Model):
     class Meta:
         ordering = ["-created_on_facebook", "-received_at"]
 
+    @property
+    def branch_name(self):
+        """
+        Resolution order:
+        1. CRM lead branch (if present and not Centralized)
+        2. FORM NAME keyword (Anna Nagar, Velachery, T. Nagar, Tambaram, Porur, Sholinganallur, Coimbatore)
+        3. FacebookPage branch (or Page ID mapping, e.g. Anna Nagar Ads 1160848877117619)
+        4. Empty string (No branch)
+        """
+        # 1. CRM Lead Branch
+        if self.lead and self.lead.branch and 'centralized' not in self.lead.branch.name.lower():
+            return self.lead.branch.name
+
+        # 2. Form Name Keywords
+        fn = (self.form_name or "").lower()
+        if 'anna nagar' in fn or 'annanagar' in fn:
+            return 'Anna Nagar'
+        if 'velachery' in fn:
+            return 'Velachery'
+        if 't nagar' in fn or 't. nagar' in fn or 't.nagar' in fn or 'tnagar' in fn:
+            return 'T. Nagar'
+        if 'tambaram' in fn:
+            return 'Tambaram'
+        if 'porur' in fn:
+            return 'Porur'
+        if 'sholinganallur' in fn or 'omr' in fn:
+            return 'Sholinganallur'
+        if 'coimbatore' in fn or 'cbe' in fn or 'covai' in fn:
+            return 'Coimbatore'
+
+        # 3. Facebook Page Branch
+        if self.fb_page and self.fb_page.branch and 'centralized' not in self.fb_page.branch.name.lower():
+            return self.fb_page.branch.name
+        if self.page_id == '1160848877117619':
+            return 'Anna Nagar'
+        if self.page_id == '1144622518744288':
+            return 'Velachery'
+        if self.page_id == '1193365737194548':
+            return 'Sholinganallur'
+
+        return "No branch"
+
     def __str__(self):
         return f"{self.full_name or 'Lead'} ({self.phone or self.email})"

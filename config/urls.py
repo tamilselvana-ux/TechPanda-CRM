@@ -4,6 +4,9 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib.sitemaps.views import sitemap
 
+from django.views.generic import RedirectView
+import fb_leads.views
+
 from accounts import views_public
 from config.sitemaps import sitemaps
 
@@ -37,8 +40,10 @@ urlpatterns = [
     # WhatsApp inbox (/whatsapp/), automations (/automations/), WhatsApp webhook (/webhook/whatsapp/)
     path('', include('chat.urls')),
     path('chat/', include('chat.urls')),
-    # Facebook Lead Ads: list + sync (/facebook-leads/), webhook (/facebook-leads/webhook/)
-    path('facebook-leads/', include('fb_leads.urls')),
+    # Meta / Facebook Lead Ads: list + sync (/meta-leads/), webhook (/meta-leads/webhook/)
+    path('meta-leads/', include('fb_leads.urls')),
+    path('facebook-leads/webhook/', fb_leads.views.webhook, name='facebook_leads_webhook_legacy'),
+    path('facebook-leads/', RedirectView.as_view(url='/meta-leads/', permanent=False)),
     # TeleCRM Import & Live Sync Administration Portal
     path('admin/telecrm-sync/', include('telecrm_sync.urls')),
     # Dedicated Finance Portal Suite
