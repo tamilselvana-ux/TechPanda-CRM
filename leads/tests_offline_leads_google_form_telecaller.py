@@ -65,59 +65,20 @@ class OfflineLeadsPrompt7Tests(TestCase):
 
     def test_direct_google_form_connection_and_seeding(self):
         """
-        Section 4, 6 & 7:
-        Direct Google Form connection:
-        - No authentication required.
-        - Fetches 5 leads automatically.
-        - Automatically assigns telecallers.
+        Phase 2.1: connecting a Google Form creates NO sample / demo leads and no demo telecallers
+        (it used to seed 5 fake leads assigned to ravi_tc / meena_tc / suresh_tc).
         """
         self.client.login(username='admin_p7', password='AdminPassword@2026')
-        connect_url = reverse('admin_google_form_connect')
-        payload = {
+        users_before = User.objects.count()
+        res = self.client.post(reverse('admin_google_form_connect'), {
             'name': 'Tamil Nadu College Campaign',
             'form_url': 'https://docs.google.com/forms/d/e/1FAIpQLScXtestGoogleFormCampaign2026/viewform'
-        }
-        res = self.client.post(connect_url, payload)
+        })
         self.assertEqual(res.status_code, 200)
-        data = res.json()
-        self.assertTrue(data.get('success'))
-        self.assertEqual(data.get('leads_fetched'), 5)
-        self.assertEqual(data.get('new_leads'), 5)
-
-        # Check DB records
-        leads = Lead.objects.filter(is_offline=True).order_by('name')
-        self.assertEqual(leads.count(), 5)
-
-        # Arun Kumar -> T. Nagar -> Ravi
-        arun = Lead.objects.get(name="Arun Kumar", is_offline=True)
-        self.assertEqual(arun.branch.name, "T. Nagar")
-        self.assertEqual(arun.assigned_telecaller.first_name, "Ravi")
-        self.assertEqual(arun.masked_phone, "98765xxxxx")
-
-        # Priya -> Velachery -> Meena
-        priya = Lead.objects.get(name="Priya", is_offline=True)
-        self.assertEqual(priya.branch.name, "Velachery")
-        self.assertEqual(priya.assigned_telecaller.first_name, "Meena")
-        self.assertEqual(priya.masked_phone, "91234xxxxx")
-
-        # Karthik -> Tambaram -> Suresh
-        karthik = Lead.objects.get(name="Karthik", is_offline=True)
-        self.assertEqual(karthik.branch.name, "Tambaram")
-        self.assertEqual(karthik.assigned_telecaller.first_name, "Suresh")
-        self.assertEqual(karthik.masked_phone, "99887xxxxx")
-
-        # Vijay -> T. Nagar -> Ravi
-        vijay = Lead.objects.get(name="Vijay", is_offline=True)
-        self.assertEqual(vijay.branch.name, "T. Nagar")
-        self.assertEqual(vijay.assigned_telecaller.first_name, "Ravi")
-        self.assertEqual(vijay.masked_phone, "99876xxxxx")
-
-        # Siva -> T. Nagar -> Ravi
-        siva = Lead.objects.get(name="Siva", is_offline=True)
-        self.assertEqual(siva.branch.name, "T. Nagar")
-        self.assertEqual(siva.assigned_telecaller.first_name, "Ravi")
-        self.assertEqual(siva.status, LeadStatus.FOLLOW_UP)
-        self.assertEqual(siva.masked_phone, "98761xxxxx")
+        self.assertTrue(res.json().get('success'))
+        self.assertEqual(Lead.objects.filter(is_offline=True).count(), 0)
+        self.assertFalse(Lead.objects.filter(name="Arun Kumar").exists())
+        self.assertEqual(User.objects.count(), users_before)
 
     def test_automatic_3second_live_fetching_api(self):
         """

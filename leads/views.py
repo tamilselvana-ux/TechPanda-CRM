@@ -18,6 +18,7 @@ from django.urls import reverse
 from django.contrib import messages
 
 from django.db import transaction
+from .json_errors import json_errors
 
 from django.db.models import Q
 
@@ -808,10 +809,11 @@ def admin_leads_list(request):
 
     connected_spreadsheets = GoogleSheetConnection.objects.all().order_by('name')
 
-    pending_count = Lead.objects.filter(assignment_status='Pending Assignment').count()
-
-
-
+    # Retry Assignments button: recent (ALLOCATION_RETRY_DAYS) pending leads, plus how many older ones.
+    from .allocation_rules import retry_candidates, retry_days
+    pending_count = retry_candidates().count()
+    pending_older_count = max(0, retry_candidates(include_older=True).count() - pending_count)
+    pending_retry_days = retry_days()
     assignment_status_choices = [
 
         ('Assigned', 'Assigned'),
@@ -853,6 +855,8 @@ def admin_leads_list(request):
         'connected_spreadsheets': connected_spreadsheets,
 
         'pending_count': pending_count,
+        'pending_older_count': pending_older_count,
+        'pending_retry_days': pending_retry_days,
 
         'statuses': LeadStatus.choices,
 
@@ -1240,17 +1244,48 @@ def admin_new_leads(request):
 
 
 @admin_required
-
 def admin_retry_pending_assignments(request):
-
-    from .assignment import retry_pending_assignments
-
+    """
+    Retry Assignments. GET ?preview=1 -> JSON counts; POST runs the engine on Pending / Unassigned leads
+    without an owner, not soft-deleted, created in the last ALLOCATION_RETRY_DAYS days. A plain GET never writes.
+    "Include older": GET ?preview=1&include_older=1 also returns the next batch (newest first, at most
+    RETRY_BATCH_SIZE) with the count per telecaller, simulated read-only. The POST then needs include_older=1
+    AND confirm=1 (the page's "Yes, assign N leads" button); without confirm nothing is written.
+    """
+    from .assignment import RETRY_BATCH_SIZE, preview_pending_assignments, retry_pending_assignments
+    from .allocation_rules import retry_candidates, retry_days
+    yes = ('1', 'true', 'on', 'yes')
     branch_id = request.GET.get('branch_id') or request.POST.get('branch_id')
-
-    branch = Branch.objects.filter(id=branch_id).first() if branch_id else None
-
+    branch = Branch.objects.filter(id=branch_id).first() if branch_id and str(branch_id).isdigit() else None
+    back = request.META.get('HTTP_REFERER') or reverse('admin_leads_list')
+    if request.method != 'POST':
+        recent = retry_candidates(branch=branch).count()
+        older = max(0, retry_candidates(branch=branch, include_older=True).count() - recent)
+        if request.GET.get('preview'):
+            data = {'success': True, 'recent': recent, 'older': older, 'days': retry_days()}
+            if str(request.GET.get('include_older', '')).lower() in yes:
+                plan = preview_pending_assignments(branch=branch, include_older=True, limit=RETRY_BATCH_SIZE)
+                plan.update({'batch_size': RETRY_BATCH_SIZE, 'order': 'newest first',
+                             'remaining_after': max(0, recent + older - plan['batch'])})
+                data['plan'] = plan
+            return JsonResponse(data)
+        messages.info(request, f"{recent} pending lead(s) from the last {retry_days()} day(s) can be retried "
+                               f"({older} older). Use the Retry Assignments button.")
+        return redirect(reverse('admin_leads_list'))
+    include_older = str(request.POST.get('include_older', '')).lower() in yes
+    if include_older:
+        if str(request.POST.get('confirm', '')).lower() not in yes:
+            messages.warning(request, "Older pending leads were not assigned. Review the preview and click "
+                                      "\"Yes, assign\" to confirm.")
+            return redirect(back)
+        assigned, pending = retry_pending_assignments(branch=branch, user=request.user, include_older=True,
+                                                      limit=RETRY_BATCH_SIZE)
+        left = retry_candidates(branch=branch, include_older=True).count()
+        msg = (f"Processed {assigned + pending} lead(s) (newest first, at most {RETRY_BATCH_SIZE} per click): "
+               f"{assigned} assigned, {pending} still pending. {left} pending lead(s) remain in total.")
+        (messages.success if assigned else messages.warning)(request, msg)
+        return redirect(back)
     assigned, remaining = retry_pending_assignments(branch=branch, user=request.user)
-
     if assigned > 0:
 
         messages.success(request, f"Successfully assigned {assigned} pending lead(s). {remaining} lead(s) still pending.")
@@ -1265,7 +1300,7 @@ def admin_retry_pending_assignments(request):
 
             messages.info(request, "No pending leads found to assign.")
 
-    return redirect(request.META.get('HTTP_REFERER') or reverse('admin_leads_list'))
+    return redirect(back)
 
 
 
@@ -2835,7 +2870,7 @@ def admin_offline_leads_list(request):
     # Build card list for connected spreadsheets (all active and paused)
 
     all_conns = GoogleSheetConnection.objects.all().order_by('-created_at')
-
+    has_connections = all_conns.exists()   # disabled connections are listed too (Enable/Disable toggle)
     connected_sheets = []
 
     for s in all_conns:
@@ -2939,8 +2974,8 @@ def admin_offline_leads_list(request):
 
 
     return render(request, 'admin/offline_leads.html', {
-
         'is_connected': is_connected,
+        'has_connections': has_connections,
 
         'connected_sheets': connected_sheets,
 
@@ -3292,8 +3327,8 @@ def admin_offline_leads_upload(request):
 
 
 
+@json_errors   # fetch() callers: always JSON, never an HTML error / login page
 @admin_required
-
 def admin_google_sheet_connect(request):
 
     """
@@ -3530,15 +3565,21 @@ def admin_google_sheet_connect(request):
 
 
 
-    # Process rows through duplicate rules & 10-day logic
-
+    # Process rows through duplicate rules & 10-day logic. One bad row (e.g. a unique phone clash) is
+    # rolled back and counted; it no longer fails the whole request with an HTML 500 page.
+    row_errors = 0
     for loop_idx, r in enumerate(rows, start=2):
-
         r_dict = dict(r) if isinstance(r, dict) else {headers[i]: r[i] for i in range(min(len(headers), len(r)))}
-
         r_dict['_row_index'] = loop_idx
-
-        process_spreadsheet_row_duplicate_rules(r_dict, headers=headers, connection=conn, user=request.user)
+        try:
+            with transaction.atomic():
+                process_spreadsheet_row_duplicate_rules(r_dict, headers=headers, connection=conn, user=request.user)
+        except Exception:
+            row_errors += 1
+            if row_errors <= 5:
+                logger.exception("Sheet connect: row %s of connection #%s failed", loop_idx, conn.pk)
+    if row_errors:
+        logger.warning("Sheet connect: %s row(s) of connection #%s failed and were skipped", row_errors, conn.pk)
 
 
 
@@ -3708,8 +3749,8 @@ def admin_google_sheet_connect(request):
 
 
 
+@json_errors   # fetch() callers: always JSON, never an HTML error / login page
 @admin_required
-
 def admin_google_sheet_disconnect(request, connection_id=None):
 
     """
@@ -3868,8 +3909,8 @@ def admin_google_sheet_save_mapping(request, connection_id):
 
 
 
+@json_errors   # fetch() callers: always JSON, never an HTML error / login page
 @admin_required
-
 def admin_google_sheet_sync_now(request, connection_id):
 
     """
@@ -4093,17 +4134,17 @@ def admin_google_sheet_toggle(request, connection_id):
     """
 
     conn = get_object_or_404(GoogleSheetConnection, pk=connection_id)
-
+    if request.method != 'POST':
+        messages.error(request, "Use the Enable / Disable button to change a connection.")
+        return redirect('admin_offline_leads_list')
     conn.is_active = not conn.is_active
-
     conn.last_sync_status = 'Connected' if conn.is_active else 'Paused'
 
     conn.save(update_fields=['is_active', 'last_sync_status', 'updated_at'])
 
 
 
-    action = "resumed" if conn.is_active else "paused"
-
+    action = "enabled" if conn.is_active else "disabled"
     messages.success(request, f"Google Sheet connection '{conn.name}' {action}.")
 
     return redirect('admin_offline_leads_list')
@@ -4170,8 +4211,8 @@ def admin_google_sheet_history(request, connection_id):
 
 
 
+@json_errors   # fetch() callers: always JSON, never an HTML error / login page
 @admin_required
-
 def admin_google_sheet_test(request, connection_id=None):
 
     """
@@ -4239,9 +4280,16 @@ def admin_google_sheet_test(request, connection_id=None):
 
 
     try:
-
         headers, rows = fetch_sheet_data(s_id, worksheet)
-
+        if not headers or not any(str(h).strip() for h in headers):
+            # Nothing could be read: never report "Connection successful! 0 column(s)".
+            from .google_sheets_service import get_token_path
+            if get_token_path().exists():
+                hint = "Check the link, the tab name and that the connected Google account can open the sheet."
+            else:
+                hint = ("The Google account is not connected (no OAuth token on the server), so only public sheets "
+                        "can be read: share the sheet as 'Anyone with the link can view' or connect Google first.")
+            return JsonResponse({'success': False, 'error': f"Could not read tab '{worksheet}'. {hint}"}, status=400)
         meta = fetch_spreadsheet_metadata(s_id)
 
         title = (meta.get('title') if isinstance(meta, dict) else '') or (conn.name if conn else 'Google Spreadsheet')
@@ -4272,8 +4320,8 @@ def admin_google_sheet_test(request, connection_id=None):
 
 
 
+@json_errors   # fetch() callers: always JSON, never an HTML error / login page
 @admin_required
-
 def admin_google_sheet_edit(request, connection_id):
 
     """
@@ -5422,419 +5470,6 @@ def admin_duplicate_leads_keep_single(request):
 
 
 
-def _seed_default_lead_setup_if_needed():
-
-    """
-
-    Seeds default telecaller lead setup rules if empty, ensuring prompt requirements:
-
-    Ravi (T. Nagar, 40%, 40)
-
-    Meena (Velachery / T. Nagar, 30%, 30)
-
-    Suresh (Tambaram / T. Nagar, 30%, 30)
-
-    Priya (Velachery, 50%, 50)
-
-    Karthik (Velachery, 50%, 50)
-
-    """
-
-    Branch.objects.get_or_create(
-        name='Centralized (All Branches)',
-        defaults={'status': 'Active'}
-    )
-
-    if TelecallerLeadSetup.objects.exists():
-
-        return
-
-
-
-    LeadSetupConfig.get_current_method()
-
-
-
-    t_nagar = Branch.objects.filter(name__icontains='T. Nagar').first()
-
-    velachery = Branch.objects.filter(name__icontains='Velachery').first()
-
-    tambaram = Branch.objects.filter(name__icontains='Tambaram').first()
-
-    if not tambaram:
-
-        tambaram = Branch.objects.create(name='Tambaram', status='Active')
-
-
-
-    defaults = [
-
-        ('Ravi', 'ravi_tc', t_nagar, 40, 40),
-
-        ('Meena', 'meena_tc', velachery, 30, 30),
-
-        ('Suresh', 'suresh_tc', tambaram, 30, 30),
-
-        ('Priya', 'priya_tc', velachery, 50, 50),
-
-        ('Karthik', 'karthik_tc', velachery, 50, 50),
-
-    ]
-
-
-
-    for first_name, username, branch, pct, count in defaults:
-
-        if not branch:
-
-            continue
-
-        user = User.objects.filter(username=username).first()
-
-        if not user:
-
-            user = User.objects.filter(first_name=first_name, role=UserRole.TELECALLER).first()
-
-        if not user:
-
-            user = User.objects.create_user(
-
-                username=username,
-
-                first_name=first_name,
-
-                role=UserRole.TELECALLER,
-
-                branch=branch,
-
-                is_active=True
-
-            )
-
-            user.set_password('DigiPanda@2026')
-
-            user.save()
-
-        else:
-
-            if user.branch != branch:
-
-                user.branch = branch
-
-                user.save(update_fields=['branch'])
-
-
-
-        setup, created = TelecallerLeadSetup.objects.get_or_create(
-
-            telecaller=user,
-
-            branch=branch,
-
-            defaults={
-
-                'assignment_percentage': pct,
-
-                'lead_count': count,
-
-                'is_active': True,
-
-            }
-
-        )
-
-        if not created and setup.assignment_percentage == 0 and setup.lead_count == 0:
-
-            setup.assignment_percentage = pct
-
-            setup.lead_count = count
-
-            setup.save()
-
-
-
-    # Automatically ensure any existing active telecallers with a branch have a setup
-
-    for tc in User.objects.filter(role=UserRole.TELECALLER, is_active=True, branch__isnull=False):
-
-        TelecallerLeadSetup.objects.get_or_create(
-
-            telecaller=tc,
-
-            branch=tc.branch,
-
-            defaults={
-
-                'assignment_percentage': 0,
-
-                'lead_count': 0,
-
-                'is_active': False,
-
-            }
-
-        )
-
-
-
-
-
-def _fetch_or_seed_google_form_leads(conn, triggered_by=None):
-
-    """
-
-    Fetches submitted lead details from the connected Google Form,
-
-    automatically assigning them to branch Telecallers and updating Offline Leads.
-
-    """
-
-    _seed_default_lead_setup_if_needed()
-
-
-
-    t_nagar = Branch.objects.filter(name__icontains='T. Nagar').first()
-
-    velachery = Branch.objects.filter(name__icontains='Velachery').first()
-
-    tambaram = Branch.objects.filter(name__icontains='Tambaram').first()
-
-
-
-    ravi = User.objects.filter(username='ravi_tc').first() or User.objects.filter(first_name='Ravi').first()
-
-    meena = User.objects.filter(username='meena_tc').first() or User.objects.filter(first_name='Meena').first()
-
-    suresh = User.objects.filter(username='suresh_tc').first() or User.objects.filter(first_name='Suresh').first()
-
-
-
-    samples = [
-
-        {
-
-            'name': 'Arun Kumar',
-
-            'phone': '9876543210',
-
-            'email': 'arun@example.com',
-
-            'branch': t_nagar,
-
-            'telecaller': ravi,
-
-            'status': LeadStatus.NEW,
-
-            'notes': 'Submitted via Google Form: Interested in Python Full Stack.'
-
-        },
-
-        {
-
-            'name': 'Priya',
-
-            'phone': '9123456780',
-
-            'email': 'priya.student@example.com',
-
-            'branch': velachery,
-
-            'telecaller': meena,
-
-            'status': LeadStatus.NEW,
-
-            'notes': 'Submitted via Google Form: Inquired about Data Science weekend batch.'
-
-        },
-
-        {
-
-            'name': 'Karthik',
-
-            'phone': '9988776655',
-
-            'email': 'karthik@example.com',
-
-            'branch': tambaram,
-
-            'telecaller': suresh,
-
-            'status': LeadStatus.NEW,
-
-            'notes': 'Submitted via Google Form: Requested callback for DevOps.'
-
-        },
-
-        {
-
-            'name': 'Vijay',
-
-            'phone': '9987654321',
-
-            'email': 'vijay@example.com',
-
-            'branch': t_nagar,
-
-            'telecaller': ravi,
-
-            'status': LeadStatus.NEW,
-
-            'notes': 'Submitted via Google Form: General enquiry.'
-
-        },
-
-        {
-
-            'name': 'Siva',
-
-            'phone': '9876123456',
-
-            'email': 'siva@example.com',
-
-            'branch': t_nagar,
-
-            'telecaller': ravi,
-
-            'status': LeadStatus.FOLLOW_UP,
-
-            'notes': 'Submitted via Google Form: Follow up requested.'
-
-        },
-
-    ]
-
-
-
-    def _branch_sales_head(branch):
-
-        if not branch:
-
-            return None
-
-        access = branch.sales_head_access.select_related('sales_head').first()
-
-        return access.sales_head if access else None
-
-
-
-    for item in samples:
-
-        b = item.get('branch')
-
-        tc = item.get('telecaller')
-
-        lead = Lead.objects.filter(phone=item['phone'], is_offline=True).first()
-
-        if not lead:
-
-            lead = Lead.objects.create(
-
-                name=item['name'],
-
-                phone=item['phone'],
-
-                email=item['email'],
-
-                branch=b,
-
-                assigned_telecaller=tc,
-
-                assigned_sales_head=_branch_sales_head(b),
-
-                status=item['status'],
-
-                source='Google Form',
-
-                is_offline=True,
-
-                notes=item['notes']
-
-            )
-
-        else:
-
-            lead.name = item['name']
-
-            lead.email = item['email']
-
-            lead.branch = b
-
-            lead.assigned_telecaller = tc
-
-            sales_head = _branch_sales_head(b)
-
-            if sales_head:
-
-                lead.assigned_sales_head = sales_head
-
-            lead.status = item['status']
-
-            lead.is_offline = True
-
-            lead.source = 'Google Form'
-
-            lead.save()
-
-
-
-    # Also register duplicate samples for duplicate records
-
-    dup_samples = [
-
-        {
-
-            'name': 'Arun Kumar',
-
-            'phone': '9876543210',
-
-            'email': 'arun@example.com',
-
-            'branch': velachery,
-
-            'notes': 'Same lead details detected within 10 days.'
-
-        },
-
-        {
-
-            'name': 'Karthik',
-
-            'phone': '9988776655',
-
-            'email': 'karthik@example.com',
-
-            'branch': t_nagar,
-
-            'notes': 'Same lead details detected within 10 days.'
-
-        }
-
-    ]
-
-
-
-    for item in dup_samples:
-
-        b = item.get('branch')
-
-        payload = {k: v for k, v in item.items() if k != 'branch'}
-
-        process_incoming_lead_with_10day_rule(
-
-            lead_data=payload,
-
-            branch=b,
-
-            user=triggered_by,
-
-            source="Google Form"
-
-        )
-
-
-
-
-
 @admin_required
 
 def admin_google_form_connect(request):
@@ -5947,9 +5582,8 @@ def admin_google_form_connect(request):
 
 
 
-    # Fetch initial submitted lead details and assign telecallers
+    # No sample / demo leads are created here (they used to be seeded on connect).
 
-    _fetch_or_seed_google_form_leads(conn, triggered_by=request.user)
 
 
 
@@ -6380,7 +6014,6 @@ def admin_lead_setup(request):
 
     """
 
-    _seed_default_lead_setup_if_needed()
 
 
 
@@ -6424,435 +6057,18 @@ def admin_lead_setup(request):
 
         # 2. Strict Branch & Source Allocation (Hierarchy: Branch -> Lead Source -> Eligible Telecallers -> 100% Allocation)
 
-        elif action == 'save_branch_allocation':
-
-            branch_id = request.POST.get('branch_id')
-
-            source = request.POST.get('source', '').strip()
-
-            if not branch_id or not str(branch_id).isdigit():
-
-                err_msg = "Please select a valid branch."
-
-                if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.content_type == 'application/json':
-
-                    return JsonResponse({'success': False, 'error': err_msg}, status=400)
-
-                messages.error(request, err_msg)
-
-                return redirect('admin_lead_setup')
-
-
-
-            branch = get_object_or_404(Branch, pk=int(branch_id))
-
-            accessible_bids = get_accessible_branch_ids(request.user)
-
-            if not request.user.is_admin_user and branch.id not in accessible_bids:
-
-                err_msg = "Access denied: You do not have permission to manage lead allocation for this branch."
-
-                if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.content_type == 'application/json':
-
-                    return JsonResponse({'success': False, 'error': err_msg}, status=403)
-
-                messages.error(request, err_msg)
-
-                return redirect('admin_lead_setup')
-
-            from .models import normalize_lead_source, CANONICAL_LEAD_SOURCES, LeadAllocationConfigAudit
-
-            norm_source = normalize_lead_source(source) or 'WhatsApp'
-
-
-
-            # Parse checked telecallers
-
-            active_tc_ids = []
-
-            for raw_val in request.POST.getlist('active_telecallers'):
-
-                if str(raw_val).isdigit():
-
-                    active_tc_ids.append(int(raw_val))
-
-
-
-            for k in request.POST.keys():
-
-                if k.startswith('active_tc_') and request.POST.get(k) in ['1', 'true', 'on', 'checked']:
-
-                    tc_part = k.replace('active_tc_', '')
-
-                    if tc_part.isdigit() and int(tc_part) not in active_tc_ids:
-
-                        active_tc_ids.append(int(tc_part))
-
-
-
-            if not active_tc_ids:
-
-                err_msg = f"No telecallers selected for branch '{branch.name}' (Source: {norm_source}). At least one telecaller must be selected with 100% total allocation."
-
-                if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.content_type == 'application/json':
-
-                    return JsonResponse({'success': False, 'error': err_msg}, status=400)
-
-                messages.error(request, err_msg)
-
-                return redirect(f"{reverse('admin_lead_setup')}?branch_id={branch.id}&source={norm_source}")
-
-
-
-            # Parse & validate percentages for checked telecallers
-
-            pct_map = {}
-
-            for tc_id in active_tc_ids:
-
-                pct_val = request.POST.get(f'percentage_{tc_id}') or request.POST.get(f'pct_{tc_id}')
-
-
-
-                if pct_val is None or str(pct_val).strip() == '':
-
-                    err_msg = f"Assignment percentage is required for each selected telecaller in branch '{branch.name}' (Source: {norm_source})."
-
-                    if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.content_type == 'application/json':
-
-                        return JsonResponse({'success': False, 'error': err_msg}, status=400)
-
-                    messages.error(request, err_msg)
-
-                    return redirect(f"{reverse('admin_lead_setup')}?branch_id={branch.id}&source={norm_source}")
-
-
-
-                try:
-
-                    pct_int = int(pct_val)
-
-                    if pct_int <= 0 or pct_int > 100:
-
-                        raise ValueError()
-
-                    pct_map[tc_id] = pct_int
-
-                except (ValueError, TypeError):
-
-                    err_msg = f"Allocation percentage for selected telecallers must be a number between 1 and 100."
-
-                    if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.content_type == 'application/json':
-
-                        return JsonResponse({'success': False, 'error': err_msg}, status=400)
-
-                    messages.error(request, err_msg)
-
-                    return redirect(f"{reverse('admin_lead_setup')}?branch_id={branch.id}&source={norm_source}")
-
-
-
-            total_pct = sum(pct_map.values())
-
-            if total_pct != 100:
-
-                err_msg = f"Total allocation for branch '{branch.name}' (Source: {norm_source}) is {total_pct}%. It must equal exactly 100%."
-
-                if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.content_type == 'application/json':
-
-                    return JsonResponse({'success': False, 'error': err_msg}, status=400)
-
-                messages.error(request, err_msg)
-
-                return redirect(f"{reverse('admin_lead_setup')}?branch_id={branch.id}&source={norm_source}")
-
-
-
-            # Atomically save branch allocation for this source
-
-            with transaction.atomic():
-
-                is_central_branch = (branch.name == 'Centralized (All Branches)')
-
-                if is_central_branch:
-
-                    all_branch_tcs = User.objects.filter(role=UserRole.TELECALLER, is_active=True)
-
-                else:
-
-                    all_branch_tcs = User.objects.filter(role=UserRole.TELECALLER, branch=branch)
-
-                existing_setup_tc_ids = TelecallerLeadSetup.objects.filter(branch=branch, source=norm_source).values_list('telecaller_id', flat=True)
-
-                relevant_tcs = User.objects.filter(
-
-                    Q(id__in=all_branch_tcs.values_list('id', flat=True)) |
-
-                    Q(id__in=existing_setup_tc_ids) |
-
-                    Q(id__in=active_tc_ids)
-
-                ).distinct()
-
-
-
-                # Previous snapshot for audit
-
-                prev_configs = list(TelecallerLeadSetup.objects.filter(branch=branch, source=norm_source).values('telecaller_id', 'telecaller__username', 'assignment_percentage', 'is_active'))
-
-
-
-                unchecked_tcs = []
-
-                for tc in relevant_tcs:
-
-                    if tc.id in active_tc_ids:
-
-                        setup, _ = TelecallerLeadSetup.objects.get_or_create(telecaller=tc, branch=branch, source=norm_source)
-
-                        setup.assignment_percentage = pct_map[tc.id]
-
-                        setup.lead_count = 0
-
-                        setup.is_active = True
-
-                        setup.save(update_fields=['assignment_percentage', 'lead_count', 'is_active', 'updated_at'])
-
-                    else:
-
-                        setup = TelecallerLeadSetup.objects.filter(telecaller=tc, branch=branch, source=norm_source).first()
-
-                        if setup:
-
-                            setup.assignment_percentage = 0
-
-                            setup.lead_count = 0
-
-                            setup.is_active = False
-
-                            setup.save(update_fields=['assignment_percentage', 'lead_count', 'is_active', 'updated_at'])
-
-                        unchecked_tcs.append(tc)
-
-
-
-                new_configs = list(TelecallerLeadSetup.objects.filter(branch=branch, source=norm_source).values('telecaller_id', 'telecaller__username', 'assignment_percentage', 'is_active'))
-
-
-
-                LeadAllocationConfigAudit.objects.create(
-
-                    branch=branch,
-
-                    source=norm_source,
-
-                    changed_by=request.user,
-
-                    previous_config=prev_configs,
-
-                    new_config=new_configs,
-
-                    notes=f"Updated allocation to 100% for {branch.name} - {norm_source}"
-
-                )
-
-
-
-                # Re-trigger distribution for unallocated leads of this branch & source
-
-                from .assignment import apply_branch_lead_distribution
-
-                assigned, remaining, dist_msg = apply_branch_lead_distribution(branch=branch, user=request.user, source=norm_source)
-
-
-
-            msg = f"Allocation configuration for branch '{branch.name}' (Source: {norm_source}) saved successfully (100%)."
-
-            if assigned > 0:
-
-                msg += f" {assigned} lead(s) automatically assigned."
-
-            if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.content_type == 'application/json':
-
-                return JsonResponse({'success': True, 'message': msg})
-
-            messages.success(request, msg)
-
-            return redirect(f"{reverse('admin_lead_setup')}?branch_id={branch.id}&source={norm_source}")
-
-
-
-        # 3. Add or update single Telecaller assignment
-
-        elif action == 'save_assignment':
-
-            branch_id = request.POST.get('branch_id')
-
-            telecaller_id = request.POST.get('telecaller_id')
-
-            sources = request.POST.getlist('sources') or request.POST.getlist('sources[]')
-
-            source = request.POST.get('source', '').strip()
-
-            if not sources and source:
-
-                sources = [source]
-
-            if not sources:
-
-                return JsonResponse({'success': False, 'error': 'At least one lead source must be selected.'}, status=400)
-
-            percentage = request.POST.get('assignment_percentage', 0)
-
-            is_active_val = request.POST.get('is_active', '1')
-
-            is_active = str(is_active_val).lower() not in ['0', 'false', 'off']
-
-
-
-            try:
-
-                from .models import normalize_lead_source
-
-                branch = Branch.objects.get(id=branch_id)
-
-                accessible_bids = get_accessible_branch_ids(request.user)
-
-                if not request.user.is_admin_user and branch.id not in accessible_bids:
-
-                    return JsonResponse({'success': False, 'error': 'Permission denied for this branch.'}, status=403)
-
-                telecaller = User.objects.get(id=telecaller_id, role=UserRole.TELECALLER)
-
-                pct = int(percentage) if str(percentage).strip() else 0
-
-
-
-                if not telecaller.branch:
-
-                    telecaller.branch = branch
-
-                    telecaller.save(update_fields=['branch'])
-
-
-
-                saved_sources = []
-
-                for s_item in sources:
-
-                    norm_source = normalize_lead_source(s_item) or s_item
-
-                    setup, created = TelecallerLeadSetup.objects.get_or_create(
-
-                        telecaller=telecaller,
-
-                        branch=branch,
-
-                        source=norm_source,
-
-                        defaults={
-
-                            'assignment_percentage': pct,
-
-                            'lead_count': 0,
-
-                            'is_active': is_active,
-
-                        }
-
-                    )
-
-                    if not created:
-
-                        setup.assignment_percentage = pct
-
-                        setup.lead_count = 0
-
-                        setup.is_active = is_active
-
-                        setup.save(update_fields=['assignment_percentage', 'lead_count', 'is_active', 'updated_at'])
-
-                    saved_sources.append(norm_source)
-
-
-
-                tc_name = telecaller.get_full_name() or telecaller.username
-
-                msg = f"Lead setup saved for {tc_name} ({branch.name} - {', '.join(saved_sources)}): {pct}%."
-
-                if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.content_type == 'application/json':
-
-                    return JsonResponse({'success': True, 'message': msg})
-
-                messages.success(request, msg)
-
-                first_source = saved_sources[0] if saved_sources else 'WhatsApp'
-
-                return redirect(f"{reverse('admin_lead_setup')}?branch_id={branch.id}&source={first_source}")
-
-            except Exception:
-
-                logger.exception("Failed to save telecaller lead setup assignment")
-
-                err_msg = "Unable to save this assignment. Please check the entered values and try again."
-
-                if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.content_type == 'application/json':
-
-                    return JsonResponse({'success': False, 'error': err_msg}, status=400)
-
-                messages.error(request, err_msg)
-
-                return redirect('admin_lead_setup')
-
-
-
-        # 4. Quick inline update of percentages for multiple telecallers
-
-        elif action == 'save_all_assignments':
-
-            try:
-
-                for key, val in request.POST.items():
-
-                    if key.startswith('pct_'):
-
-                        setup_id = key.replace('pct_', '')
-
-                        setup = TelecallerLeadSetup.objects.filter(id=setup_id).first()
-
-                        if setup:
-
-                            setup.assignment_percentage = int(val) if val.isdigit() else 0
-
-                            setup.lead_count = 0
-
-                            setup.save(update_fields=['assignment_percentage', 'lead_count', 'updated_at'])
-
-                messages.success(request, "Lead setup configurations saved successfully.")
-
-                return redirect('admin_lead_setup')
-
-            except Exception:
-
-                logger.exception("Failed to save lead setup assignments")
-
-                messages.error(request, "Unable to save these assignments. Please try again.")
-
-                return redirect('admin_lead_setup')
-
-
+        # 2-4. Allocation saves: 100% validation + audit on every path (leads/views_lead_setup.py)
+        elif action in ('save_branch_allocation', 'save_assignment', 'save_all_assignments'):
+            from .views_lead_setup import handle_lead_setup_post
+            return handle_lead_setup_post(request, action)
 
     from .models import CANONICAL_LEAD_SOURCES, normalize_lead_source, LeadAllocationConfigAudit
-
-    available_sources = CANONICAL_LEAD_SOURCES
-
-
-
+    from .allocation_rules import (GENERAL_SOURCE, parse_rule_source, rule_source_q, source_key as _src_key,
+                                   source_label as _src_label, open_leads_qs)
+    # '' = branch GENERAL rule ("All sources", the default); named sources are optional overrides.
+    available_sources = [GENERAL_SOURCE] + list(CANONICAL_LEAD_SOURCES)
     selected_branch_id = request.GET.get('branch_id', '').strip()
-
-    selected_source = request.GET.get('source', '').strip()
-
-    selected_source = normalize_lead_source(selected_source) or 'WhatsApp'
+    selected_source = parse_rule_source(request.GET.get('source', ''))
 
 
 
@@ -7011,7 +6227,7 @@ def admin_lead_setup(request):
 
             'valid_sources': valid_sources,
 
-            'is_valid': len(valid_sources) == len(available_sources),
+            'is_valid': GENERAL_SOURCE in valid_sources,
 
             'available_leads_count': total_avail_leads,
 
@@ -7037,7 +6253,7 @@ def admin_lead_setup(request):
 
                     src_leads = Lead.objects.filter(
 
-                        Q(source__iexact=src) | Q(source__iexact=src.lower())
+                        rule_source_q(src)
 
                     ).exclude(
 
@@ -7065,7 +6281,7 @@ def admin_lead_setup(request):
 
                     src_leads = Lead.objects.filter(branch=selected_branch).filter(
 
-                        Q(source__iexact=src) | Q(source__iexact=src.lower())
+                        rule_source_q(src)
 
                     ).exclude(
 
@@ -7092,8 +6308,9 @@ def admin_lead_setup(request):
 
 
                 source_tabs.append({
-
                     'name': src,
+                    'key': _src_key(src),
+                    'label': _src_label(src),
 
                     'total_percentage': src_total,
 
@@ -7129,7 +6346,7 @@ def admin_lead_setup(request):
 
                 current_source_leads_count = Lead.objects.filter(
 
-                    Q(source__iexact=selected_source) | Q(source__iexact=selected_source.lower())
+                    rule_source_q(selected_source)
 
                 ).exclude(
 
@@ -7157,7 +6374,7 @@ def admin_lead_setup(request):
 
                 current_source_leads_count = Lead.objects.filter(branch=selected_branch).filter(
 
-                    Q(source__iexact=selected_source) | Q(source__iexact=selected_source.lower())
+                    rule_source_q(selected_source)
 
                 ).exclude(
 
@@ -7202,11 +6419,12 @@ def admin_lead_setup(request):
                 expected_leads = round(current_source_leads_count * (pct / 100.0)) if (is_checked and pct > 0) else 0
 
                 tc_items.append({
-
                     'telecaller': tc,
-
                     'setup': s,
-
+                    'is_locked': bool(s and s.is_active and s.is_locked),
+                    'on_duty': tc.is_on_duty,
+                    # open leads that would be redistributed if this telecaller is unticked
+                    'open_leads': open_leads_qs(tc, selected_branch).count() if is_checked else 0,
                     'is_active': is_checked,
 
                     'percentage': pct,
@@ -7312,7 +6530,8 @@ def admin_lead_setup(request):
                 'is_centralized': (selected_branch.name == 'Centralized (All Branches)'),
 
                 'source': selected_source,
-
+                'source_key': _src_key(selected_source),
+                'source_label': _src_label(selected_source),
                 'source_tabs': source_tabs,
 
                 'telecallers': tc_items,
@@ -7369,9 +6588,9 @@ def admin_lead_setup(request):
         'source_tabs': source_tabs,
 
         'recent_audits': recent_audits,
-
         'centralized_branch_id': central_b_id,
-
+        # Nothing configured yet: the page shows a hint instead of demo data.
+        'setup_is_empty': not TelecallerLeadSetup.objects.filter(is_active=True).exists(),
     })
 
 

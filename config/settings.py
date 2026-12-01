@@ -284,6 +284,10 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 LOGS_DIR = BASE_DIR / 'logs'
 LOGS_DIR.mkdir(exist_ok=True)
 
+# Lead allocation: the 10-minute scheduler retry (and the Retry Assignments button by default) only
+# touches Pending/Unassigned leads created in the last N days.
+ALLOCATION_RETRY_DAYS = int(os.environ.get('ALLOCATION_RETRY_DAYS', '3'))
+
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,

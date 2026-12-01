@@ -718,10 +718,12 @@ def sync_connection(
                     if is_new_lead:
                         target_lead.is_offline = True
                         target_lead.visitor_status = 'Waiting'
-                        if not counselor_obj:
-                            target_lead.assignment_status = 'Pending Assignment'
-                        else:
+                        # Never mark a lead with an owner as Pending (intake may already have assigned a
+                        # telecaller): only a lead with no telecaller and no counselor is Pending.
+                        if counselor_obj or target_lead.assigned_telecaller_id or target_lead.assigned_counselor_id:
                             target_lead.assignment_status = 'Assigned'
+                        else:
+                            target_lead.assignment_status = 'Pending Assignment'
                         save_fields.extend(['is_offline', 'visitor_status', 'assignment_status'])
                         target_lead.save(update_fields=save_fields)
                         created_count += 1

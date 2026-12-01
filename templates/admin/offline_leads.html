@@ -36,7 +36,7 @@
  <!-- State 1: Clean Start / Empty State when No Spreadsheet Connected (Section 7) -->
  <div 
  id="notConnectedState" 
- style="display: {% if not is_connected %}block{% else %}none{% endif %}; padding: 36px 24px; text-align: left; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-md); color: var(--text-muted); font-size: 1rem; margin-bottom: 24px; box-shadow: var(--shadow-sm);"
+ style="display: {% if not has_connections %}block{% else %}none{% endif %}; padding: 36px 24px; text-align: left; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-md); color: var(--text-muted); font-size: 1rem; margin-bottom: 24px; box-shadow: var(--shadow-sm);"
  >
  <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px;">
  <div>
@@ -54,7 +54,12 @@
  </div>
 
  <!-- State 2: Connected Spreadsheets & Live Leads Section (Section 2, 3, 6, 12) -->
- <div id="connectedState" style="display: {% if is_connected %}block{% else %}none{% endif %};">
+ <div id="connectedState" style="display: {% if has_connections %}block{% else %}none{% endif %};">
+ {% if has_connections and not is_connected %}
+ <div data-testid="all-connections-disabled" style="padding: 12px 16px; margin-bottom: 16px; border: 1px solid #fde68a; background: #fffbeb; color: #92400e; border-radius: var(--radius-md); font-size: 0.875rem;">
+ All spreadsheet connections are disabled: no rows are read or imported. Use <strong>Enable</strong> on a connection to start syncing it again.
+ </div>
+ {% endif %}
  
  <!-- Section: CONNECTED SPREADSHEETS (Section 6 & 12) -->
  <div style="margin-bottom: 28px;">
@@ -169,13 +174,14 @@
  >
  Edit
  </button>
- <a 
- href="{% url 'admin_google_sheet_toggle' sheet.id %}" 
- class="btn btn-sm btn-outline-secondary" 
- style="padding: 5px 8px; font-size: 0.775rem; font-weight: 600; text-align: center; text-decoration: none;"
- >
- {% if sheet.is_active %}⏸ Pause{% else %}▶ Resume{% endif %}
- </a>
+ <form method="post" action="{% url 'admin_google_sheet_toggle' sheet.id %}" style="margin: 0; display: contents;">
+ {% csrf_token %}
+ <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="sheet-toggle-{{ sheet.id }}"
+ style="padding: 5px 8px; font-size: 0.775rem; font-weight: 600; text-align: center;"
+ title="{% if sheet.is_active %}Stop reading and importing this spreadsheet{% else %}Start reading and importing this spreadsheet again{% endif %}">
+ {% if sheet.is_active %}Disable{% else %}Enable{% endif %}
+ </button>
+ </form>
  <a 
  href="{% url 'admin_google_sheet_history' sheet.id %}" 
  class="btn btn-sm btn-outline-secondary" 
@@ -962,7 +968,7 @@ function handleSpreadsheetConnect(e) {
  channel_id: channelId
  })
  })
- .then(res =>res.json())
+ .then(parseJsonResponse)
  .then(data => {
  btn.disabled = false;
  btn.textContent = 'Connect Spreadsheet';
@@ -1017,7 +1023,7 @@ function handleEditSpreadsheet(e) {
  channel_id: channelId
  })
  })
- .then(res =>res.json())
+ .then(parseJsonResponse)
  .then(data => {
  btn.disabled = false;
  btn.textContent = 'Save Changes';
@@ -1050,7 +1056,7 @@ function handleSyncNow(connectionId) {
  'X-CSRFToken': getCookie('csrftoken')
  }
  })
- .then(res =>res.json())
+ .then(parseJsonResponse)
  .then(data => {
  alert(data.message || 'Sync complete!');
  window.location.reload();
@@ -1069,7 +1075,7 @@ function handleTestConnection(connectionId) {
  'X-CSRFToken': getCookie('csrftoken')
  }
  })
- .then(res =>res.json())
+ .then(parseJsonResponse)
  .then(data => {
  if (data.success) {
  alert(` ${data.message}`);
@@ -1113,7 +1119,7 @@ function handleModalTestConnection() {
  worksheet_name: ws
  })
  })
- .then(res =>res.json())
+ .then(parseJsonResponse)
  .then(data => {
  if (data.success) {
  feedback.style.background = '#ecfdf5';
@@ -1143,7 +1149,7 @@ function handleSpreadsheetDisconnect(connectionId) {
  'X-CSRFToken': getCookie('csrftoken')
  }
  })
- .then(res =>res.json())
+ .then(parseJsonResponse)
  .then(data => {
  window.location.reload();
  })
@@ -1157,14 +1163,27 @@ function selectSpreadsheet(sheetId) {
  window.location.href = `/admin/offline-leads/?sheet_id=${encodeURIComponent(sheetId)}`;
 }
 
+/* fetch() helper: a non-JSON reply (proxy 502/504 page, login page, HTML error) becomes a readable error
+   instead of "Unexpected token '<' ... is not valid JSON". */
+function parseJsonResponse(res) {
+ const ctype = (res.headers.get('content-type') || '').toLowerCase();
+ if (ctype.indexOf('application/json') !== -1) return res.json();
+ let msg = `The server did not answer correctly (HTTP ${res.status}).`;
+ if (res.status === 502 || res.status === 504) msg += ' It took too long - the spreadsheet may be large or Google slow. Wait a minute and check the connection list before trying again.';
+ else if (res.redirected || res.status === 401 || res.status === 403) msg += ' Your session may have expired: reload the page and sign in.';
+ return { success: false, error: msg };
+}
+
 function showDisconnectedUI() {
  isConnected = false;
  if (liveRefreshTimer) {
  clearTimeout(liveRefreshTimer);
  liveRefreshTimer = null;
  }
- document.getElementById('notConnectedState').style.display = 'block';
- document.getElementById('connectedState').style.display = 'none';
+ if (!document.querySelector('#connectedSheetsGrid [id^="sheetConnectionStatus-"]')) {
+  document.getElementById('notConnectedState').style.display = 'block';
+  document.getElementById('connectedState').style.display = 'none';
+ }
  const tbody = document.getElementById('spreadsheetTableBody');
  if (tbody) tbody.innerHTML = '';
 }
@@ -1225,7 +1244,7 @@ function openSmartMappingModal(connectionId) {
  },
  body: JSON.stringify({ connection_id: connectionId })
  })
- .then(res =>res.json())
+ .then(parseJsonResponse)
  .then(data => {
  if (data.success) {
  currentInspectionData = data;
@@ -1451,7 +1470,7 @@ function handleRunPreSyncPreview() {
  field_mapping: mappingPayload
  })
  })
- .then(res =>res.json())
+ .then(parseJsonResponse)
  .then(data => {
  btn.disabled = false;
  btn.innerHTML = '<span></span>Re-run Dry-Run Preview';
@@ -1527,7 +1546,7 @@ function handleSaveMappingProfile(andSync = false) {
  },
  body: JSON.stringify({ field_mapping: mappingPayload })
  })
- .then(res =>res.json())
+ .then(parseJsonResponse)
  .then(data => {
  if (!data.success) {
  throw new Error(data.error || 'Failed to save mapping');
@@ -1541,7 +1560,7 @@ function handleSaveMappingProfile(andSync = false) {
  'X-CSRFToken': getCookie('csrftoken')
  }
  })
- .then(r =>r.json())
+ .then(parseJsonResponse)
  .then(syncData => {
  closeSmartMappingModal();
  alert(' Synchronization complete! ' + (syncData.sync_result?.message || 'Updated successfully.'));
