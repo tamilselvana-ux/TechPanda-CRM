@@ -211,8 +211,10 @@ def get_meta_leads_qs(params, exclude_field=None, forced_branch_id=None, forced_
         elif raw_branch:
             target_branch_name = raw_branch
 
+    # Every user Lead.owner_summary can show, so owner names don't cost one query per row.
     leads = FacebookLead.objects.select_related(
-        "lead", "lead__assigned_telecaller", "lead__branch", "fb_page", "fb_page__branch"
+        "lead", "lead__assigned_telecaller", "lead__assigned_counselor", "lead__assigned_branch_head",
+        "lead__assigned_sales_head", "lead__branch", "fb_page", "fb_page__branch"
     )
 
     # Branch filter
@@ -517,18 +519,15 @@ def api_recent_leads(request):
             except Exception:
                 lead_url = f"/leads/{fb.lead.pk}/"
             
-            telecaller_name = ""
-            if fb.lead.assigned_telecaller:
-                telecaller_name = fb.lead.assigned_telecaller.get_full_name() or fb.lead.assigned_telecaller.username
-            else:
-                telecaller_name = fb.lead.assignment_status or "Unassigned"
-
+            owner = fb.lead.owner_summary
             lead_info = {
                 "id": fb.lead.pk,
                 "name": fb.lead.name,
                 "url": lead_url,
                 "branch": fb.branch_name,
-                "assigned_to": telecaller_name,
+                "assigned_to": owner["name"],
+                "owner_kind": owner["kind"],
+                "owner_title": owner["title"],
                 "status": fb.lead.get_status_display(),
             }
 

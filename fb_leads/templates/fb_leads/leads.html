@@ -247,7 +247,7 @@
               {% if fb.lead %}
                 {% if fb.crm_result == 'new' %}<span class="badge" style="background:#dcfce7;color:#15803d;" title="This form created the lead">New</span>{% else %}<span class="badge" style="background:#fef3c7;color:#b45309;" title="Person was already a lead (first source: {{ fb.lead.source|default:'unknown' }})">Repeat</span>{% endif %}
                 <a href="{% url lead_url_name fb.lead.pk %}" style="font-weight: 600;">#{{ fb.lead.pk }} {{ fb.lead.name }}</a>
-                <br><span style="color: var(--text-muted);">{{ fb.branch_name }} · {% if fb.lead.assigned_telecaller %}{{ fb.lead.assigned_telecaller.get_full_name|default:fb.lead.assigned_telecaller.username }}{% else %}{{ fb.lead.assignment_status|default:"Unassigned" }}{% endif %}</span>
+                {% with o=fb.lead.owner_summary %}<br><span style="color: var(--text-muted);"{% if o.title %} title="{{ o.title }}"{% endif %}>{{ fb.branch_name }} · {{ o.name }}{% if o.kind and o.kind != 'Pool' %} ({{ o.kind }}){% endif %}</span>{% endwith %}
                 <br><span class="badge" style="background:#f1f5f9;color:#334155;">{{ fb.lead.get_status_display }}</span>
               {% else %}
                 <span class="badge" style="background:#fee2e2;color:#b91c1c;">Not in CRM</span>{% if fb.crm_error %}<br><span style="color: var(--text-muted);">{{ fb.crm_error }}</span>{% endif %}
@@ -501,7 +501,7 @@
             leadHtml = `
               <span class="badge" style="${badgeClass}">${badgeText}</span>
               <a href="${fb.lead.url}" style="font-weight: 600;">#${fb.lead.id} ${fb.lead.name}</a>
-              <br><span style="color: var(--text-muted);">${fb.lead.branch} · ${fb.lead.assigned_to}</span>
+              <br><span style="color: var(--text-muted);"${fb.lead.owner_title ? ` title="${fb.lead.owner_title}"` : ''}>${fb.lead.branch} · ${fb.lead.assigned_to}${fb.lead.owner_kind && fb.lead.owner_kind !== 'Pool' ? ` (${fb.lead.owner_kind})` : ''}</span>
               <br><span class="badge" style="background:#f1f5f9;color:#334155;">${fb.lead.status || ''}</span>
             `;
           }
