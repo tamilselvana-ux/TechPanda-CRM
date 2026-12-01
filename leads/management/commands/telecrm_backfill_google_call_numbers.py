@@ -20,7 +20,8 @@ log = logging.getLogger('crm')
 
 
 class Command(BaseCommand):
-    help = "Backfill google_call_number for existing Google Call leads using CallEvents and branch mappings"
+    help = ("DEPRECATED: use backfill_lead_enquiries (Google Call Leads now lists LeadEnquiry rows). "
+            "Backfill google_call_number for existing Google Call leads using CallEvents and branch mappings")
 
     def add_arguments(self, parser):
         parser.add_argument(

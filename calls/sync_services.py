@@ -344,7 +344,15 @@ def ingest_calls(device, calls):
                         "raw_number": data.get("raw_number"),
                         "started_at": str(data.get("started_at")),
                         "google_call_number": g_call_num,
-                    }
+                    },
+                    enquiry_source="google_call",
+                    enquiry_payload={
+                        "call_type": data.get("call_type"),
+                        "duration_sec": data.get("duration_sec"),
+                        "sim_account_id": data.get("sim_account_id"),
+                        "device_id": device.id,
+                        "receiver_id": receiver.pk,
+                    },
                 )
                 lead = intake_res.lead
                 created_lead = intake_res.created

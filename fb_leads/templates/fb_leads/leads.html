@@ -245,13 +245,12 @@
             </td>
             <td style="font-size: 0.85rem;">
               {% if fb.lead %}
-                <a href="{% url lead_url_name fb.lead.pk %}" style="font-weight: 600;">{{ fb.lead.name }}</a>
-                {% if fb.crm_result == 'new' %}<span class="badge" style="background:#dcfce7;color:#15803d;">New lead</span>{% else %}<span class="badge" style="background:#e0f2fe;color:#0369a1;">Existing lead</span>{% endif %}
+                {% if fb.crm_result == 'new' %}<span class="badge" style="background:#dcfce7;color:#15803d;" title="This form created the lead">New</span>{% else %}<span class="badge" style="background:#fef3c7;color:#b45309;" title="Person was already a lead (first source: {{ fb.lead.source|default:'unknown' }})">Repeat</span>{% endif %}
+                <a href="{% url lead_url_name fb.lead.pk %}" style="font-weight: 600;">#{{ fb.lead.pk }} {{ fb.lead.name }}</a>
                 <br><span style="color: var(--text-muted);">{{ fb.branch_name }} · {% if fb.lead.assigned_telecaller %}{{ fb.lead.assigned_telecaller.get_full_name|default:fb.lead.assigned_telecaller.username }}{% else %}{{ fb.lead.assignment_status|default:"Unassigned" }}{% endif %}</span>
-              {% elif fb.crm_result == 'error' %}
-                <span class="badge" style="background:#fee2e2;color:#b91c1c;">Not added</span><br><span style="color: var(--text-muted);">{{ fb.crm_error }}</span>
+                <br><span class="badge" style="background:#f1f5f9;color:#334155;">{{ fb.lead.get_status_display }}</span>
               {% else %}
-                <span style="color: var(--text-muted);">—</span>
+                <span class="badge" style="background:#fee2e2;color:#b91c1c;">Not in CRM</span>{% if fb.crm_error %}<br><span style="color: var(--text-muted);">{{ fb.crm_error }}</span>{% endif %}
               {% endif %}
             </td>
             <td>
@@ -494,19 +493,17 @@
       if (forceUpdate === true || (latestLead && String(latestLead.id) !== String(currentTopId))) {
         let newHtml = '';
         data.leads.forEach(fb => {
-          let leadHtml = '<span style="color: var(--text-muted);">—</span>';
+          let leadHtml = `<span class="badge" style="background:#fee2e2;color:#b91c1c;">Not in CRM</span>${fb.crm_error ? `<br><span style="color: var(--text-muted);">${fb.crm_error}</span>` : ''}`;
           if (fb.lead) {
-            const badgeClass = fb.crm_result === 'new' 
-              ? 'background:#dcfce7;color:#15803d;' 
-              : 'background:#e0f2fe;color:#0369a1;';
-            const badgeText = fb.crm_result === 'new' ? 'New lead' : 'Existing lead';
+            const isNew = fb.crm_result === 'new';
+            const badgeClass = isNew ? 'background:#dcfce7;color:#15803d;' : 'background:#fef3c7;color:#b45309;';
+            const badgeText = isNew ? 'New' : 'Repeat';
             leadHtml = `
-              <a href="${fb.lead.url}" style="font-weight: 600;">${fb.lead.name}</a>
               <span class="badge" style="${badgeClass}">${badgeText}</span>
+              <a href="${fb.lead.url}" style="font-weight: 600;">#${fb.lead.id} ${fb.lead.name}</a>
               <br><span style="color: var(--text-muted);">${fb.lead.branch} · ${fb.lead.assigned_to}</span>
+              <br><span class="badge" style="background:#f1f5f9;color:#334155;">${fb.lead.status || ''}</span>
             `;
-          } else if (fb.crm_result === 'error') {
-            leadHtml = `<span class="badge" style="background:#fee2e2;color:#b91c1c;">Not added</span><br><span style="color: var(--text-muted);">${fb.crm_error || ''}</span>`;
           }
 
           let answersHtml = '';

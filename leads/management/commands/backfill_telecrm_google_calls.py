@@ -52,7 +52,8 @@ def _branch_from_staff_name(name):
 
 
 class Command(BaseCommand):
-    help = "Mark old TeleCRM inbound-call / 'google'-tagged leads as Google Call leads with their branch number."
+    help = ("DEPRECATED: use backfill_lead_enquiries (Google Call Leads now lists LeadEnquiry rows). "
+            "Mark old TeleCRM inbound-call / 'google'-tagged leads as Google Call leads with their branch number.")
 
     def add_arguments(self, parser):
         parser.add_argument('--dry-run', action='store_true', help='Report only, change nothing.')

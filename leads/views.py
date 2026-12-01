@@ -12070,28 +12070,31 @@ def admin_pipeline_status_delete(request, pk):
 # GOOGLE CALL LEADS (dedicated page, like Facebook Leads)
 # =====================================================================
 
-def _google_call_branch_q(bdata):
-    """Leads tied to one branch's Google Call numbers.
+def _google_call_branch_q(bdata, prefix=''):
+    """Rows tied to one branch's Google Call numbers (prefix = path to the fields, '' for enquiries).
 
-    A lead with a stored google_call_number matches on that number. A Google Call
-    lead without one falls back to its branch name.
+    A row with a google_call_number matches on that number; one without falls back to its branch name.
     """
     stored = list(bdata['numbers']) + list(bdata['clean_numbers'])
     name_q = Q()
     for alias in [bdata['branch_name']] + list(bdata['aliases']):
-        name_q |= Q(branch__name__icontains=alias)
-    return Q(google_call_number__in=stored) | (Q(google_call_number='') & name_q)
+        name_q |= Q(**{f'{prefix}branch__name__icontains': alias})
+    return Q(**{f'{prefix}google_call_number__in': stored}) | (Q(**{f'{prefix}google_call_number': ''}) & name_q)
 
 
 @login_required
 def google_call_leads(request):
-    """All leads that came in through the branch Google Call numbers, split by branch/number."""
+    """
+    Every Google Call enquiry (one row per call), including calls merged into an existing lead.
+    Rows come from LeadEnquiry(source='google_call'); All Leads stays one lead per phone.
+    """
     user = request.user
     if not (user.is_admin_user or user.is_sales_head_user or getattr(user, 'is_marketing_user', False)):
         raise PermissionDenied("Only Admin, Sales Head and Marketing can view Google Call leads.")
 
     from django.db.models import Count
     from .constants import GOOGLE_CALL_BRANCH_NUMBERS, ALL_GOOGLE_CALL_NUMBERS_MAP, clean_google_phone_digits
+    from .models_enquiry import EnquirySource, LeadEnquiry
 
     q = request.GET.get('q', '').strip()
     gbranch = request.GET.get('gbranch', '').strip()
@@ -12100,29 +12103,43 @@ def google_call_leads(request):
     date_from = request.GET.get('date_from', '').strip()
     date_to = request.GET.get('date_to', '').strip()
 
-    base_qs = Lead.objects.filter(
-        ~Q(google_call_number='')
-        | Q(source__iexact='Google Call')
-        | Q(channel__name__icontains='google call')
-    )
-    if date_from:
-        base_qs = base_qs.filter(created_at__date__gte=date_from)
-    if date_to:
-        base_qs = base_qs.filter(created_at__date__lte=date_to)
+    base_qs = LeadEnquiry.objects.filter(source=EnquirySource.GOOGLE_CALL)
+
+    # Local-day bounds as aware datetimes. (__date lookups need MySQL time zone tables for
+    # CONVERT_TZ; without them they silently match nothing.)
+    def _day_start(value):
+        try:
+            d = datetime.strptime(value, '%Y-%m-%d').date()
+        except ValueError:
+            return None
+        return timezone.make_aware(datetime.combine(d, time.min))
+
+    start = _day_start(date_from) if date_from else None
+    end = _day_start(date_to) if date_to else None
+    if start:
+        base_qs = base_qs.filter(occurred_at__gte=start)
+    if end:
+        base_qs = base_qs.filter(occurred_at__lt=end + timedelta(days=1))
     if status_filter:
-        base_qs = base_qs.filter(status=status_filter)
+        base_qs = base_qs.filter(lead__status=status_filter)
     if q:
         base_qs = base_qs.filter(
-            Q(name__icontains=q) | Q(phone__icontains=q) | Q(email__icontains=q)
+            Q(lead__name__icontains=q) | Q(lead__phone__icontains=q) | Q(lead__email__icontains=q)
             | Q(google_call_number__icontains=q)
         )
 
-    # Per-branch / per-number counts (respect search, status and date filters)
+    # Per-branch / per-number counts: calls (enquiries) and unique leads.
     branch_qs = {key: _google_call_branch_q(b) for key, b in GOOGLE_CALL_BRANCH_NUMBERS.items()}
-    agg = {f'b_{k}': Count('id', filter=bq, distinct=True) for k, bq in branch_qs.items()}
+    agg = {}
+    for k, bq in branch_qs.items():
+        agg[f'b_{k}'] = Count('id', filter=bq)
+        agg[f'bl_{k}'] = Count('lead_id', filter=bq, distinct=True)
     for clean, info in ALL_GOOGLE_CALL_NUMBERS_MAP.items():
-        agg[f'n_{clean}'] = Count('id', filter=Q(google_call_number__in=[clean, info['formatted']]), distinct=True)
-    agg['total'] = Count('id', distinct=True)
+        nq = Q(google_call_number__in=[clean, info['formatted']])
+        agg[f'n_{clean}'] = Count('id', filter=nq)
+        agg[f'nl_{clean}'] = Count('lead_id', filter=nq, distinct=True)
+    agg['total'] = Count('id')
+    agg['total_leads'] = Count('lead_id', distinct=True)
     counts = base_qs.aggregate(**agg)
 
     branch_cards = []
@@ -12131,28 +12148,29 @@ def google_call_leads(request):
             'key': key,
             'name': b['branch_name'],
             'count': counts[f'b_{key}'],
+            'leads': counts[f'bl_{key}'],
             'numbers': [
-                {'clean': c, 'formatted': b['numbers'][i], 'count': counts[f'n_{c}']}
+                {'clean': c, 'formatted': b['numbers'][i], 'count': counts[f'n_{c}'], 'leads': counts[f'nl_{c}']}
                 for i, c in enumerate(b['clean_numbers'])
             ],
         })
 
-    leads_qs = base_qs
+    rows_qs = base_qs
     if number and number in ALL_GOOGLE_CALL_NUMBERS_MAP:
         info = ALL_GOOGLE_CALL_NUMBERS_MAP[number]
-        leads_qs = leads_qs.filter(google_call_number__in=[number, info['formatted']])
+        rows_qs = rows_qs.filter(google_call_number__in=[number, info['formatted']])
         gbranch = info['branch_key']
     elif gbranch in branch_qs:
-        leads_qs = leads_qs.filter(branch_qs[gbranch])
+        rows_qs = rows_qs.filter(branch_qs[gbranch])
     else:
         gbranch = ''
         number = ''
 
-    leads_qs = leads_qs.select_related(
-        'branch', 'channel', 'assigned_telecaller'
-    ).order_by('-created_at', '-id')
+    rows_qs = rows_qs.select_related(
+        'branch', 'lead', 'lead__branch', 'lead__assigned_telecaller', 'lead__assigned_counselor',
+    ).order_by('-occurred_at', '-id')
 
-    page = Paginator(leads_qs, 25).get_page(request.GET.get('page'))
+    page = Paginator(rows_qs, 25).get_page(request.GET.get('page'))
 
     params = request.GET.copy()
     params.pop('page', None)
@@ -12161,6 +12179,7 @@ def google_call_leads(request):
         'page': page,
         'branch_cards': branch_cards,
         'total': counts['total'],
+        'total_leads': counts['total_leads'],
         'q': q,
         'gbranch': gbranch,
         'number': number,

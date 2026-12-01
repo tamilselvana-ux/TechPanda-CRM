@@ -306,7 +306,99 @@ def system_change_status(lead, new_status, remarks=''):
 
 # ------------------------------------------------------------------ intake
 
+def _resolve_google_call_number(google_call_number, data_payload, source, channel_name, branch):
+    """The Google Call number an intake came in on ('' if none)."""
+    num = str(google_call_number or '').strip()
+    if not num and isinstance(data_payload, dict):
+        num = str(data_payload.get('google_call_number') or '').strip()
+    if not num and ('google call' in str(source or '').lower() or 'google call' in str(channel_name or '').lower()):
+        from .constants import get_google_call_numbers_for_branch
+        num = get_google_call_numbers_for_branch(branch)
+    return num
+
+
+# Intake outcomes that are a real enquiry. IDEMPOTENT_IGNORED (re-sync of an event already
+# seen) is not; everything else that returned a lead is either a new lead or a merge.
+_ENQUIRY_NEW_ACTIONS = {'CREATED_NEW'}
+
+
+def _record_enquiry(result, *, source, channel_name, platform, branch, google_call_number,
+                    data_payload, provider_event_id, incoming_timestamp,
+                    facebook_lead=None, call=None, enquiry_source=None, enquiry_payload=None):
+    """Write one LeadEnquiry for an intake result. Never raises (never blocks lead intake)."""
+    if result is None or result.lead is None or result.action_taken == 'IDEMPOTENT_IGNORED':
+        return None
+    try:
+        from .models_enquiry import LeadEnquiry, enquiry_source_for
+        from .constants import resolve_branch_for_google_number
+
+        lead = result.lead
+        num = _resolve_google_call_number(google_call_number, data_payload, source, channel_name, branch)
+        enq_branch = branch or (resolve_branch_for_google_number(num) if num else None) or lead.branch
+        payload = {'intake_source': str(source or '')[:100], 'action_taken': result.action_taken}
+        if channel_name:
+            payload['channel'] = str(channel_name)[:100]
+        if isinstance(enquiry_payload, dict):
+            payload.update(enquiry_payload)
+
+        with transaction.atomic():  # savepoint: a failure here can't poison the caller's transaction
+            return LeadEnquiry.objects.create(
+                lead=lead,
+                source=enquiry_source or enquiry_source_for(source, channel_name, platform),
+                occurred_at=incoming_timestamp or timezone.now(),
+                branch=enq_branch,
+                google_call_number=num[:50],
+                provider_event_id=str(provider_event_id or '').strip()[:128],
+                is_new_lead=result.action_taken in _ENQUIRY_NEW_ACTIONS,
+                duplicate_record=result.duplicate_record,
+                facebook_lead=facebook_lead,
+                call=call,
+                payload=payload,
+            )
+    except Exception:
+        log.exception("LeadEnquiry not recorded for lead #%s (%s, event %s)",
+                      getattr(result.lead, 'pk', None), source, provider_event_id)
+        return None
+
+
 def intake_lead(
+    *,
+    facebook_lead=None,
+    call=None,
+    enquiry_source=None,
+    enquiry_payload=None,
+    enquiry_occurred_at=None,
+    **kwargs,
+):
+    """
+    intake_lead() + one LeadEnquiry per real enquiry (new lead or merge into an existing one).
+
+    Duplicate / merge behaviour is entirely _intake_lead_impl(); this wrapper only records the
+    enquiry afterwards, in its own savepoint, and swallows any error doing so.
+    Extra keyword-only arguments: facebook_lead (fb_leads.FacebookLead), call (calls.CallHistory),
+    enquiry_source (EnquirySource value, overrides the mapping from source/channel), enquiry_payload (dict),
+    enquiry_occurred_at (when the enquiry really happened, if different from incoming_timestamp).
+    """
+    result = _intake_lead_impl(**kwargs)
+    _record_enquiry(
+        result,
+        source=kwargs.get('source', 'Intake'),
+        channel_name=kwargs.get('channel_name', ''),
+        platform=kwargs.get('platform'),
+        branch=kwargs.get('branch'),
+        google_call_number=kwargs.get('google_call_number', ''),
+        data_payload=kwargs.get('data_payload'),
+        provider_event_id=kwargs.get('provider_event_id'),
+        incoming_timestamp=enquiry_occurred_at or kwargs.get('incoming_timestamp'),
+        facebook_lead=facebook_lead,
+        call=call,
+        enquiry_source=enquiry_source,
+        enquiry_payload=enquiry_payload,
+    )
+    return result
+
+
+def _intake_lead_impl(
     *,
     phone='',
     source='Intake',
@@ -359,12 +451,7 @@ def intake_lead(
     alt_phone_raw = str(alternate_phone or '').strip()
     norm_alt = normalize_phone_number(alt_phone_raw) if alt_phone_raw else ''
 
-    clean_google_call_num = str(google_call_number or '').strip()
-    if not clean_google_call_num and isinstance(data_payload, dict):
-        clean_google_call_num = str(data_payload.get('google_call_number') or '').strip()
-    if not clean_google_call_num and ('google call' in str(source or '').lower() or 'google call' in str(channel_name or '').lower()):
-        from .constants import get_google_call_numbers_for_branch
-        clean_google_call_num = get_google_call_numbers_for_branch(branch)
+    clean_google_call_num = _resolve_google_call_number(google_call_number, data_payload, source, channel_name, branch)
 
     # A lead that came in on a branch Google Call number belongs to that branch.
     # Only used to fill a missing branch; never overrides one that is set.

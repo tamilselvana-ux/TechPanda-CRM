@@ -529,6 +529,7 @@ def api_recent_leads(request):
                 "url": lead_url,
                 "branch": fb.branch_name,
                 "assigned_to": telecaller_name,
+                "status": fb.lead.get_status_display(),
             }
 
         created_dt = fb.created_on_facebook or fb.received_at

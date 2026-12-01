@@ -1076,3 +1076,5 @@ from .models_enrollment import (
 from .models_offers import ApprovedOffer, ApprovedOfferCategory
 
 
+
+from .models_enquiry import EnquirySource, LeadEnquiry, enquiry_source_for  # noqa: E402,F401
