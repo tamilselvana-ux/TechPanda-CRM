@@ -325,6 +325,7 @@ def intake_lead(
     visitor_status=None,
     token_number=None,
     platform=None,
+    google_call_number='',
 ):
     """
     Centralized cross-source lead intake and duplicate governance engine.
@@ -357,6 +358,20 @@ def intake_lead(
     clean_event_id = str(provider_event_id).strip() if provider_event_id else None
     alt_phone_raw = str(alternate_phone or '').strip()
     norm_alt = normalize_phone_number(alt_phone_raw) if alt_phone_raw else ''
+
+    clean_google_call_num = str(google_call_number or '').strip()
+    if not clean_google_call_num and isinstance(data_payload, dict):
+        clean_google_call_num = str(data_payload.get('google_call_number') or '').strip()
+    if not clean_google_call_num and ('google call' in str(source or '').lower() or 'google call' in str(channel_name or '').lower()):
+        from .constants import get_google_call_numbers_for_branch
+        clean_google_call_num = get_google_call_numbers_for_branch(branch)
+
+    # A lead that came in on a branch Google Call number belongs to that branch.
+    # Only used to fill a missing branch; never overrides one that is set.
+    google_number_branch = None
+    if clean_google_call_num and branch is None:
+        from .constants import resolve_branch_for_google_number
+        google_number_branch = resolve_branch_for_google_number(clean_google_call_num)
 
     # Normalize product/course if given as string
     if isinstance(product, str) and product.strip():
@@ -533,6 +548,15 @@ def intake_lead(
                     existing_lead.alternate_phone = norm_alt
                     filled_fields.append('alternate_phone')
 
+                if clean_google_call_num and not existing_lead.google_call_number:
+                    existing_lead.google_call_number = clean_google_call_num
+                    filled_fields.append('google_call_number')
+
+                if google_number_branch and not existing_lead.branch_id:
+                    existing_lead.branch = google_number_branch
+                    existing_lead.branch_source = 'google_number'
+                    filled_fields.extend(['branch', 'branch_source'])
+
                 if product:
                     if hasattr(product, 'pk'):
                         if not existing_lead.product:
@@ -660,7 +684,12 @@ def intake_lead(
                         existing_lead.secondary_branches.add(old_branch)
                     existing_lead.branch = branch
                     branch_changed = True
-                # If branch is not specified, preserve current branch (do not guess)
+                elif google_number_branch and not existing_lead.branch_id:
+                    field_changes['branch'] = {'old': None, 'new': google_number_branch.name}
+                    existing_lead.branch = google_number_branch
+                    existing_lead.branch_source = 'google_number'
+                    # not branch_changed: filling a blank branch must not re-route the owner
+                # Otherwise preserve current branch (do not guess)
 
                 if not is_family_member and clean_name:
                     if is_placeholder_name(existing_lead.name):
@@ -686,6 +715,10 @@ def intake_lead(
 
                 if norm_alt and not existing_lead.alternate_phone and norm_alt != existing_lead.phone:
                     existing_lead.alternate_phone = norm_alt
+
+                if clean_google_call_num and not existing_lead.google_call_number:
+                    field_changes['google_call_number'] = {'old': '', 'new': clean_google_call_num}
+                    existing_lead.google_call_number = clean_google_call_num
 
                 if product:
                     if hasattr(product, 'pk'):
@@ -871,6 +904,11 @@ def intake_lead(
             else:
                 resolved_platform = 'other'
 
+        new_branch_source = 'none'
+        if branch is None and google_number_branch is not None:
+            branch = google_number_branch
+            new_branch_source = 'google_number'
+
         try:
             with transaction.atomic():
                 lead = Lead.objects.create(
@@ -891,6 +929,8 @@ def intake_lead(
                     center_visit_date=center_visit_date,
                     visitor_status=visitor_status or VisitorStatus.WAITING,
                     token_number=token_number or '',
+                    google_call_number=clean_google_call_num,
+                    branch_source=new_branch_source,
                 )
         except IntegrityError:
             existing_lead = None

@@ -93,6 +93,7 @@
           <th>Lead Name & Contact</th>
           <th>Created Time</th>
           <th>Source</th>
+          <th style="white-space: nowrap;">Google Call No</th>
           <th>Status</th>
           <th>Assigned Telecaller</th>
           <th>Assigned Counselor</th>
@@ -126,6 +127,16 @@
             <span class="badge" style="background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; font-size: 0.75rem;">
               {% if ld.source %}{{ ld.source }}{% elif ld.channel %}{{ ld.channel.name }}{% else %}Manual{% endif %}
             </span>
+          </td>
+          <td style="white-space: nowrap;">
+            {% if ld.google_call_number_display %}
+            <span style="display: inline-flex; align-items: center; gap: 4px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; border-radius: 4px; padding: 2px 7px; font-size: 0.775rem; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;" title="Google Call: {{ ld.google_call_number_display }}">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+              {{ ld.google_call_number_display }}
+            </span>
+            {% else %}
+            <span style="color: #cbd5e1; font-weight: 500; padding-left: 8px;">-</span>
+            {% endif %}
           </td>
           <td>
             <span class="badge badge-new" style="background: #dbeafe; color: #1e40af; font-weight: 600; font-size: 0.75rem;">
@@ -190,7 +201,7 @@
         </tr>
         {% empty %}
         <tr>
-          <td colspan="11" style="text-align: center; padding: 40px; color: var(--text-muted);">
+          <td colspan="12" style="text-align: center; padding: 40px; color: var(--text-muted);">
             <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#cbd5e1" stroke-width="1.5" style="margin-bottom: 8px;"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle></svg>
             <p style="margin: 0; font-weight: 600; color: #64748b;">No new leads found matching the filter criteria.</p>
           </td>

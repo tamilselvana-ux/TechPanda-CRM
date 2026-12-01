@@ -260,6 +260,7 @@ class Lead(models.Model):
         ('preferred', 'Preferred Branch'),
         ('base', 'Base Branch'),
         ('assignee', 'Assignee Branch'),
+        ('google_number', 'Google Call Number'),
         ('none', 'None / Unknown'),
     )
     branch_source = models.CharField(
@@ -274,6 +275,16 @@ class Lead(models.Model):
         default=False,
         db_index=True,
         help_text="True if contact number is not a valid 10-digit Indian mobile starting with 6-9"
+    )
+    google_call_number = models.CharField(
+        max_length=50,
+        blank=True,
+        default='',
+        # db_default keeps a real DB-level DEFAULT '' so inserts from code that doesn't
+        # know this column (rolling deploys, other branches) don't fail with MySQL 1364.
+        db_default='',
+        db_index=True,
+        help_text="Designated Google Ads call extension / virtual receiving number"
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -301,6 +312,51 @@ class Lead(models.Model):
         if len(digits) >= 5:
             return f"{digits[:5]}xxxxx"
         return digits
+
+    @property
+    def is_google_call_lead(self) -> bool:
+        """Returns True if this lead was created or originated from Google Call / Google Ads calls."""
+        if bool(self.google_call_number):
+            return True
+        src = (self.source or '').strip().lower()
+        if 'google call' in src:
+            return True
+        plat = (self.platform or '').strip().lower()
+        if plat == 'google' and ('call' in src or 'call' in (getattr(self.channel, 'name', '') or '').lower()):
+            return True
+        chan = (getattr(self.channel, 'name', '') or '').strip().lower()
+        if 'google call' in chan:
+            return True
+        return False
+
+    @property
+    def google_call_number_display(self) -> str:
+        """
+        Returns the formatted Google Call number for this lead.
+        Uses google_call_number if set, or resolves fallback based on branch/custom_fields.
+        Returns empty string if this is not a Google Call lead.
+        """
+        if self.google_call_number:
+            from .constants import format_google_call_number
+            return format_google_call_number(self.google_call_number)
+
+        if not self.is_google_call_lead:
+            return ''
+
+        from .constants import get_google_call_numbers_for_branch, get_google_call_info_by_number, format_google_call_number
+        cf = self.custom_fields or {}
+        if isinstance(cf, dict):
+            for k in ('google_call_number', 'destination_number', 'raw_number', 'sim_number'):
+                val = cf.get(k)
+                if val and get_google_call_info_by_number(str(val)):
+                    return format_google_call_number(str(val))
+
+        target_branch = self.branch or (cf.get('telecrm_preferred_branch') if isinstance(cf, dict) else None) or (cf.get('telecrm_base_branch') if isinstance(cf, dict) else None)
+        if target_branch:
+            num = get_google_call_numbers_for_branch(target_branch)
+            if num:
+                return num
+        return ''
 
     @property
     def has_duplicate_attempts(self):

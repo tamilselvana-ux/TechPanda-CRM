@@ -5,6 +5,7 @@ urlpatterns = [
     # Admin Lead routes
     path('leads/', views.leads_root_redirect, name='leads_root'),
     path('admin/leads/', views.admin_leads_list, name='admin_leads_list'),
+    path('admin/google-call-leads/', views.google_call_leads, name='google_call_leads'),
     path('admin/leads/api/filter-count/', views.api_filter_lead_count, name='api_filter_lead_count'),
     path('admin/leads/api/save-view/', views.api_save_lead_view, name='api_save_lead_view'),
     path('admin/leads/api/delete-view/<int:view_id>/', views.api_delete_saved_view, name='api_delete_saved_view'),

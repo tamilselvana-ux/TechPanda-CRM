@@ -48,6 +48,13 @@
             <span class="badge" style="background:#e0e7ff; color:#3730a3; margin-left:4px;">{{ lead.source }}</span>
           {% endif %}
         </span>
+
+        {% if lead.google_call_number_display %}
+        <span style="color: var(--text-muted);">Google Call Number:</span>
+        <span>
+          <span class="badge" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; font-family:monospace; font-weight:600; font-size: 0.85rem;">{{ lead.google_call_number_display }}</span>
+        </span>
+        {% endif %}
       </div>
     </div>
   </div>

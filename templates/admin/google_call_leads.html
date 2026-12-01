@@ -1,0 +1,141 @@
+{% extends 'base.html' %}
+{% block title %}Google Call Leads - DigiPanda CRM{% endblock %}
+
+{% block content %}
+<style>
+  .gc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .gc-card { display: block; text-decoration: none; color: inherit; background: #fff; border: 1px solid #e2e8f0; border-left: 4px solid #93c5fd; border-radius: 12px; padding: 12px 14px; transition: box-shadow 0.15s ease, transform 0.15s ease; }
+  .gc-card:hover { box-shadow: 0 4px 10px -2px rgba(37, 99, 235, 0.18); transform: translateY(-1px); }
+  .gc-card.active { border: 2px solid #2563eb; border-left-width: 4px; background: #eff6ff; }
+  .gc-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .gc-card-name { font-weight: 700; font-size: 0.92rem; }
+  .gc-card-count { font-weight: 800; font-size: 1.35rem; color: #2563eb; }
+  .gc-num { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 6px; padding: 3px 8px; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.78rem; font-weight: 600; color: #1d4ed8; background: #f1f5f9; text-decoration: none; }
+  .gc-num:hover, .gc-num.active { background: #dbeafe; }
+  .gc-num-count { color: #475569; font-family: inherit; }
+  .gc-badge { display: inline-flex; align-items: center; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; border-radius: 4px; padding: 2px 7px; font-size: 0.775rem; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; }
+  .gc-label { font-size: 0.8rem; font-weight: 700; color: var(--tp-text-muted); text-transform: uppercase; margin-bottom: 4px; display: block; }
+</style>
+
+<div class="page-header">
+  <div class="page-title-group">
+    <h1>Google Call Leads</h1>
+    <p>Leads that called a branch Google Call number. Click a branch or a number to filter.</p>
+  </div>
+</div>
+
+<div class="gc-grid">
+  <a href="?{% if q %}q={{ q|urlencode }}&{% endif %}{% if status_filter %}status={{ status_filter|urlencode }}&{% endif %}{% if date_from %}date_from={{ date_from }}&{% endif %}{% if date_to %}date_to={{ date_to }}{% endif %}" class="gc-card {% if not gbranch %}active{% endif %}">
+    <div class="gc-card-head">
+      <span class="gc-card-name">All branches</span>
+      <span class="gc-card-count">{{ total }}</span>
+    </div>
+    <div style="margin-top: 6px; font-size: 0.78rem; color: var(--tp-text-muted);">Every Google Call lead</div>
+  </a>
+  {% for b in branch_cards %}
+  <div class="gc-card {% if gbranch == b.key %}active{% endif %}">
+    <a href="?gbranch={{ b.key }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if status_filter %}&status={{ status_filter|urlencode }}{% endif %}{% if date_from %}&date_from={{ date_from }}{% endif %}{% if date_to %}&date_to={{ date_to }}{% endif %}" style="text-decoration: none; color: inherit;" title="All {{ b.name }} Google Call leads">
+      <div class="gc-card-head">
+        <span class="gc-card-name">{{ b.name }}</span>
+        <span class="gc-card-count">{{ b.count }}</span>
+      </div>
+    </a>
+    {% for n in b.numbers %}
+    <a href="?number={{ n.clean }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if status_filter %}&status={{ status_filter|urlencode }}{% endif %}{% if date_from %}&date_from={{ date_from }}{% endif %}{% if date_to %}&date_to={{ date_to }}{% endif %}" class="gc-num {% if number == n.clean %}active{% endif %}" title="Only leads that called {{ n.formatted }}">
+      <span>{{ n.formatted }}</span><span class="gc-num-count">{{ n.count }}</span>
+    </a>
+    {% endfor %}
+  </div>
+  {% endfor %}
+</div>
+
+<div class="filter-card" style="margin-bottom: 20px; padding: 16px 20px;">
+  <form method="get" style="display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap;">
+    {% if number %}<input type="hidden" name="number" value="{{ number }}">{% elif gbranch %}<input type="hidden" name="gbranch" value="{{ gbranch }}">{% endif %}
+    <div style="flex: 2; min-width: 200px;">
+      <label class="gc-label">Search</label>
+      <input type="text" name="q" value="{{ q }}" class="form-control" placeholder="Name, phone, email, Google number...">
+    </div>
+    <div style="flex: 1.2; min-width: 150px;">
+      <label class="gc-label">CRM Status</label>
+      <select name="status" class="form-select" onchange="this.form.submit()" style="border-radius: 8px;">
+        <option value="">All Statuses</option>
+        {% for val, label in lead_statuses %}
+        <option value="{{ val }}" {% if status_filter == val %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div style="flex: 1; min-width: 130px;">
+      <label class="gc-label">Date From</label>
+      <input type="date" name="date_from" value="{{ date_from }}" class="form-control" style="border-radius: 8px;">
+    </div>
+    <div style="flex: 1; min-width: 130px;">
+      <label class="gc-label">Date To</label>
+      <input type="date" name="date_to" value="{{ date_to }}" class="form-control" style="border-radius: 8px;">
+    </div>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      <button type="submit" class="btn btn-primary" style="padding: 7px 18px; font-weight: 600;">Filter</button>
+      <a href="{% url 'google_call_leads' %}" class="btn btn-secondary" style="padding: 7px 14px;">Reset</a>
+    </div>
+  </form>
+
+  {% if gbranch or q or status_filter or date_from or date_to %}
+  <div style="margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--tp-surface-border, #e2e8f0); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 0.78rem;">
+    <span style="font-weight: 700; color: var(--tp-text-muted);">Active Filters:</span>
+    {% if selected_number_display %}<span class="badge" style="background: #dbeafe; color: #1d4ed8; padding: 5px 10px; border-radius: 6px;">Number: {{ selected_number_display }} ({{ selected_branch_name }})</span>
+    {% elif selected_branch_name %}<span class="badge" style="background: #fef3c7; color: #b45309; padding: 5px 10px; border-radius: 6px;">Branch: {{ selected_branch_name }}</span>{% endif %}
+    {% if status_filter %}<span class="badge" style="background: #ede9fe; color: #6d28d9; padding: 5px 10px; border-radius: 6px;">Status: {{ status_filter }}</span>{% endif %}
+    {% if date_from or date_to %}<span class="badge" style="background: #dcfce7; color: #15803d; padding: 5px 10px; border-radius: 6px;">Date: {{ date_from|default:"Earliest" }} &rarr; {{ date_to|default:"Today" }}</span>{% endif %}
+    {% if q %}<span class="badge" style="background: #e0f2fe; color: #0369a1; padding: 5px 10px; border-radius: 6px;">Search: {{ q }}</span>{% endif %}
+    <a href="{% url 'google_call_leads' %}" style="color: #dc2626; text-decoration: underline; margin-left: 6px;">Clear All</a>
+  </div>
+  {% endif %}
+</div>
+
+<div class="crm-card">
+  <div class="crm-card-body" style="padding: 12px 24px;">
+    {% if page.object_list %}
+    <div class="table-responsive">
+      <table class="crm-table" style="width: 100%;">
+        <thead>
+          <tr>
+            <th>Received</th>
+            <th>Name</th>
+            <th>Phone</th>
+            <th>Google Call No</th>
+            <th>Branch</th>
+            <th>Status</th>
+            <th>Assignee</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for ld in page.object_list %}
+          <tr>
+            <td style="white-space: nowrap;">{{ ld.created_at|date:"d M Y, h:i A" }}</td>
+            <td><a href="{% url lead_url_name ld.pk %}" style="font-weight: 600;">{{ ld.name|default:"—" }}</a>{% if ld.email %}<br><span style="color: var(--text-muted); font-size: 0.8rem;">{{ ld.email }}</span>{% endif %}</td>
+            <td><a href="tel:{{ ld.phone }}" style="font-family: monospace;">{{ ld.phone|default:"—" }}</a></td>
+            <td>{% if ld.google_call_number_display %}<span class="gc-badge">{{ ld.google_call_number_display }}</span>{% else %}<span style="color: #cbd5e1;">—</span>{% endif %}</td>
+            <td>{{ ld.branch.name|default:"No branch" }}</td>
+            <td><span class="badge" style="background: #f1f5f9; color: #334155;">{{ ld.get_status_display }}</span></td>
+            <td style="font-size: 0.85rem;">{% if ld.assigned_telecaller %}{{ ld.assigned_telecaller.get_full_name|default:ld.assigned_telecaller.username }}{% else %}<span style="color: var(--text-muted);">{{ ld.assignment_status|default:"Unassigned" }}</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if page.has_other_pages %}
+    <div style="display: flex; gap: 8px; justify-content: center; padding: 14px 0; align-items: center;">
+      {% if page.has_previous %}<a class="btn btn-sm btn-secondary" href="?page={{ page.previous_page_number }}{% if page_query %}&{{ page_query }}{% endif %}">&larr; Previous</a>{% endif %}
+      <span style="font-size: 0.85rem; font-weight: 600; color: var(--tp-text-muted); padding: 0 10px;">Page {{ page.number }} of {{ page.paginator.num_pages }} ({{ page.paginator.count }} leads)</span>
+      {% if page.has_next %}<a class="btn btn-sm btn-secondary" href="?page={{ page.next_page_number }}{% if page_query %}&{{ page_query }}{% endif %}">Next &rarr;</a>{% endif %}
+    </div>
+    {% endif %}
+    {% else %}
+    <div style="text-align: center; color: var(--text-muted); padding: 32px 16px;">
+      <p style="margin: 0;">No Google Call leads match these filters.</p>
+      <p style="margin: 4px 0 0; font-size: 0.8rem;">Older leads without a stored number can be filled in with <code>python manage.py telecrm_backfill_google_call_numbers --dry-run</code>.</p>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -109,6 +109,7 @@
           <th>Phone</th>
           <th>Course</th>
           <th>Source</th>
+          <th style="white-space: nowrap;">Google Call No</th>
           <th>Sales Head</th>
           <th>Telecaller</th>
           <th>Status</th>
@@ -133,6 +134,16 @@
               {% if ld.source %}{{ ld.source }}{% elif ld.channel %}{{ ld.channel.name }}{% else %}Offline{% endif %}
             </span>
           </td>
+          <td style="white-space: nowrap;">
+            {% if ld.google_call_number_display %}
+            <span style="display: inline-flex; align-items: center; gap: 4px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; border-radius: 4px; padding: 2px 7px; font-size: 0.775rem; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;" title="Google Call: {{ ld.google_call_number_display }}">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+              {{ ld.google_call_number_display }}
+            </span>
+            {% else %}
+            <span style="color: #cbd5e1; font-weight: 500; padding-left: 8px;">-</span>
+            {% endif %}
+          </td>
           <td>{% if ld.assigned_manager %}{{ ld.assigned_manager.get_full_name|default:ld.assigned_manager.username }}{% else %}Unassigned{% endif %}</td>
           <td>{% if ld.assigned_telecaller %}{{ ld.assigned_telecaller.get_full_name|default:ld.assigned_telecaller.username }}{% else %}Unassigned{% endif %}</td>
           <td>
@@ -150,7 +161,7 @@
         </tr>
         {% empty %}
         <tr>
-          <td colspan="8" style="text-align: center; color: var(--text-muted); padding: 32px;">
+          <td colspan="9" style="text-align: center; color: var(--text-muted); padding: 32px;">
             No leads currently in the <strong>{{ page_title }}</strong> stage.
           </td>
         </tr>
