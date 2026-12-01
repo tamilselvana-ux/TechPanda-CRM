@@ -346,6 +346,9 @@ def ingest_calls(device, calls):
                         "google_call_number": g_call_num,
                     },
                     enquiry_source="google_call",
+                    # The person who answered keeps the lead (assign_to_receiver below); the
+                    # percentage engine only runs when they are not an active telecaller / counselor.
+                    run_assignment_engine=False,
                     enquiry_payload={
                         "call_type": data.get("call_type"),
                         "duration_sec": data.get("duration_sec"),

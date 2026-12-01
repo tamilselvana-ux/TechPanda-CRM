@@ -192,13 +192,13 @@
  <span>&rsaquo;</span>
  <span>{% if selected_branch_data.is_centralized %}Centralized (All Branches){% else %}{{ selected_branch.name }}{% endif %}</span>
  <span>&rsaquo;</span>
- <span style="color: var(--tp-primary-600); font-weight: 700;">{{ selected_branch_data.source }}</span>
+ <span style="color: var(--tp-primary-600); font-weight: 700;">{{ selected_branch_data.source_label }}</span>
  </div>
  <h3 style="font-size: 1.25rem; font-weight: 800; margin: 2px 0 0; color: var(--tp-text-primary);">
  {% if selected_branch_data.is_centralized %}
- Centralized Allocation Setup &rsaquo; {{ selected_branch_data.source }}
+ Centralized Allocation Setup &rsaquo; {{ selected_branch_data.source_label }}
  {% else %}
- {{ selected_branch.name }} Allocation Setup &rsaquo; {{ selected_branch_data.source }}
+ {{ selected_branch.name }} Allocation Setup &rsaquo; {{ selected_branch_data.source_label }}
  {% endif %}
  </h3>
  </div>
@@ -207,7 +207,7 @@
  <!-- Live Status Badge -->
  <div>
  <span class="badge branch-status-badge tp-badge" id="badge-branch-{{ selected_branch.id }}" style="background: {% if selected_branch_data.is_valid %}#ecfdf5; color: #047857; border: 1px solid #a7f3d0;{% else %}#fef2f2; color: #b91c1c; border: 1px solid #fecaca;{% endif %} font-weight: 700; font-size: 0.875rem; padding: 6px 14px; border-radius: 9999px;">
- {% if selected_branch_data.is_valid %} {{ selected_branch_data.source }} Allocation: 100% (Valid){% else %} {{ selected_branch_data.source }} Total: {{ selected_branch_data.total_percentage }}% (Must equal 100%){% endif %}
+ {% if selected_branch_data.is_valid %} {{ selected_branch_data.source_label }} Allocation: 100% (Valid){% else %} {{ selected_branch_data.source_label }} Total: {{ selected_branch_data.total_percentage }}% (Must equal 100%){% endif %}
  </span>
  </div>
  </div>
@@ -216,7 +216,7 @@
  <!-- Centralized Pool Explainer Banner -->
  <div style="background: #eef2ff; border-top: 1px solid #c7d2fe; border-bottom: 1px solid #c7d2fe; padding: 12px 20px; color: #3730a3; font-size: 0.85rem; display: flex; align-items: center; gap: 10px;">
  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2" style="flex-shrink: 0;"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
- <span><strong>Centralized Multi-Branch Lead Pool:</strong> All incoming {{ selected_branch_data.source }} leads across all branches are aggregated here (Total Available: <strong>{{ selected_branch_data.available_leads_count }}</strong>). All active telecallers across the organization are listed below. Checked telecallers receive leads according to their configured allocation percentages.</span>
+ <span><strong>Centralized Multi-Branch Lead Pool:</strong> All incoming {{ selected_branch_data.source_label }} leads across all branches are aggregated here (Total Available: <strong>{{ selected_branch_data.available_leads_count }}</strong>). All active telecallers across the organization are listed below. Checked telecallers receive leads according to their configured allocation percentages.</span>
  </div>
  {% endif %}
 
@@ -226,9 +226,9 @@
  Lead Source:
  </div>
  {% for tab in selected_branch_data.source_tabs %}
- <a href="?branch_id={{ selected_branch.id }}&source={{ tab.name }}" 
+ <a href="?branch_id={{ selected_branch.id }}&source={{ tab.key }}" 
  style="text-decoration: none; padding: 9px 14px; border-radius: 8px 8px 0 0; font-weight: 700; font-size: 0.82rem; display: inline-flex; align-items: center; gap: 8px; border: 1px solid {% if tab.is_selected %}var(--tp-surface-border){% else %}transparent{% endif %}; border-bottom: {% if tab.is_selected %}3px solid var(--tp-primary-600){% else %}none{% endif %}; background: {% if tab.is_selected %}var(--tp-surface-bg){% else %}transparent{% endif %}; color: {% if tab.is_selected %}var(--tp-text-primary){% else %}var(--tp-text-muted){% endif %}; white-space: nowrap;">
- <span>{{ tab.name }}</span>
+ <span>{{ tab.label }}</span>
  <span class="badge tp-badge" style="{% if tab.is_valid %}background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0;{% else %}background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca;{% endif %} font-size: 0.72rem; padding: 2px 6px;">
  {% if tab.is_valid %}100%{% else %}{{ tab.total_percentage }}%{% endif %}
  </span>
@@ -244,7 +244,7 @@
  {% csrf_token %}
  <input type="hidden" name="action" value="save_branch_allocation">
  <input type="hidden" name="branch_id" value="{{ selected_branch.id }}">
- <input type="hidden" name="source" value="{{ selected_branch_data.source }}">
+ <input type="hidden" name="source" value="{{ selected_branch_data.source_key }}">
 
  <!-- Grouped by Counselor -->
  <div style="padding: 20px; display: flex; flex-direction: column; gap: 20px;">
@@ -259,7 +259,7 @@
   </p>
   <div style="display: flex; gap: 12px; margin-top: 6px; flex-wrap: wrap;">
    {% if centralized_branch_id %}
-   <a href="?branch_id={{ centralized_branch_id }}&source={{ selected_branch_data.source }}" class="btn btn-primary tp-btn-primary" style="background: #4f46e5; border-color: #4f46e5; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
+   <a href="?branch_id={{ centralized_branch_id }}&source={{ selected_branch_data.source_key }}" class="btn btn-primary tp-btn-primary" style="background: #4f46e5; border-color: #4f46e5; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
     Configure Centralized Allocation Hub &rarr;
    </a>
    {% endif %}
@@ -311,8 +311,11 @@
  class="tc-select-cb" 
  data-branch="{{ selected_branch.id }}" 
  data-tc="{{ item.telecaller.id }}"
+ data-initial="{% if item.is_active %}1{% else %}0{% endif %}"
+ data-open-leads="{{ item.open_leads }}"
+ data-name="{{ item.telecaller.get_full_name|default:item.telecaller.username }}"
  {% if item.is_active %}checked{% endif %}
- onchange="recalcBranchTotal('{{ selected_branch.id }}')"
+ onchange="onTickChange('{{ selected_branch.id }}')"
  style="width: 18px; height: 18px; accent-color: var(--color-primary); cursor: pointer;"
  >
  </td>
@@ -350,13 +353,20 @@
  class="form-control tc-pct-input" 
  data-branch="{{ selected_branch.id }}" 
  data-tc="{{ item.telecaller.id }}"
- oninput="recalcBranchTotal('{{ selected_branch.id }}')"
+ oninput="onPctInput('{{ selected_branch.id }}', '{{ item.telecaller.id }}')"
  {% if not item.is_active %}disabled style="opacity: 0.5;"{% endif %}
  style="padding-right: 28px; font-weight: 700; font-size: 0.95rem;"
  required
  >
  <span style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-weight: 600; color: #94a3b8;">%</span>
  </div>
+ <input type="hidden" name="locked_{{ item.telecaller.id }}" id="locked-{{ selected_branch.id }}-{{ item.telecaller.id }}" value="{% if item.is_locked %}1{% else %}0{% endif %}">
+ <button type="button" class="btn btn-secondary btn-sm lock-toggle" id="lockbtn-{{ selected_branch.id }}-{{ item.telecaller.id }}"
+  data-testid="lock-toggle-{{ item.telecaller.id }}"
+  onclick="toggleLock('{{ selected_branch.id }}', '{{ item.telecaller.id }}')"
+  title="Locked rows keep their % when others are ticked, unticked or edited"
+  style="margin-top: 4px; padding: 2px 8px; font-size: 0.72rem;">{% if item.is_locked %}Locked{% else %}Auto{% endif %}</button>
+ {% if not item.on_duty %}<div style="font-size: 0.72rem; color: #b45309; margin-top: 2px;">On leave - skipped</div>{% endif %}
  </td>
 
  <!-- Expected Leads -->
@@ -378,7 +388,7 @@
  <button 
  type="button" 
  class="btn btn-secondary btn-sm" 
- onclick="editSetupModal('{{ item.setup.id|default:'' }}', '{{ selected_branch.id }}', '{{ item.telecaller.id }}', '{{ item.percentage }}', '{{ selected_branch_data.source }}')"
+ onclick="editSetupModal('{{ item.setup.id|default:'' }}', '{{ selected_branch.id }}', '{{ item.telecaller.id }}', '{{ item.percentage }}', '{{ selected_branch_data.source_key }}')"
  style="padding: 4px 10px; font-size: 0.8rem;"
  >
  Edit
@@ -428,7 +438,7 @@
  {% if not selected_branch_data.is_valid %}disabled{% endif %}
  style="font-weight: 600; padding: 8px 22px;"
  >
- Save {{ selected_branch_data.source }} Allocation (100%)
+ Save {{ selected_branch_data.source_label }} Allocation (100%)
  </button>
  </div>
  </div>
@@ -439,7 +449,7 @@
 {% if recent_audits %}
 <div class="crm-card" style="margin-bottom: 24px; border: 1px solid var(--border-color); border-radius: 10px; padding: 18px 20px; background: var(--bg-card, #ffffff); box-shadow: var(--shadow-sm);">
  <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--text-main, #334155); margin: 0 0 12px 0; display: flex; align-items: center; gap: 8px;">
- <span>Recent Allocation Audit Logs &bull; {{ selected_branch.name }} [{{ selected_branch_data.source }}]</span>
+ <span>Recent Allocation Audit Logs &bull; {{ selected_branch.name }} [{{ selected_branch_data.source_label }}]</span>
  </h4>
  <div style="display: flex; flex-direction: column; gap: 8px; font-size: 0.82rem;">
  {% for audit in recent_audits %}
@@ -551,6 +561,77 @@
 </div>
 
 <script>
+/* Equal split + lock (same rule as leads/allocation_rules.resplit):
+   ticked, unlocked rows share (100 - locked total) equally, e.g. 34/33/33; typing a % locks that row. */
+function _tcBoxes(branchId) {
+ const card = document.getElementById(`branch-card-${branchId}`);
+ return card ? Array.from(card.querySelectorAll(`.tc-select-cb[data-branch="${branchId}"]`)) : [];
+}
+function _isLocked(branchId, tcId) {
+ const h = document.getElementById(`locked-${branchId}-${tcId}`);
+ return !!h && h.value === '1';
+}
+function _setLocked(branchId, tcId, on) {
+ const h = document.getElementById(`locked-${branchId}-${tcId}`);
+ const b = document.getElementById(`lockbtn-${branchId}-${tcId}`);
+ if (h) h.value = on ? '1' : '0';
+ if (b) b.textContent = on ? 'Locked' : 'Auto';
+}
+function equalSplit(branchId) {
+ let lockedTotal = 0;
+ const unlocked = [];
+ _tcBoxes(branchId).forEach(cb => {
+  const tcId = cb.getAttribute('data-tc');
+  const input = document.getElementById(`pct-${branchId}-${tcId}`);
+  if (!input) return;
+  if (!cb.checked) { _setLocked(branchId, tcId, false); input.value = 0; return; }
+  if (_isLocked(branchId, tcId)) { lockedTotal += parseInt(input.value, 10) || 0; }
+  else { unlocked.push(input); }
+ });
+ const n = unlocked.length;
+ if (!n) return;
+ const rest = Math.max(0, 100 - lockedTotal);
+ const base = Math.floor(rest / n), extra = rest - base * n;
+ unlocked.forEach((input, i) => { input.value = base + (i < extra ? 1 : 0); });
+}
+function onTickChange(branchId) {
+ recalcBranchTotal(branchId);   // enables / disables the % inputs
+ equalSplit(branchId);
+ recalcBranchTotal(branchId);
+}
+function onPctInput(branchId, tcId) {
+ _setLocked(branchId, tcId, true);
+ equalSplit(branchId);
+ recalcBranchTotal(branchId);
+}
+function toggleLock(branchId, tcId) {
+ _setLocked(branchId, tcId, !_isLocked(branchId, tcId));
+ equalSplit(branchId);
+ recalcBranchTotal(branchId);
+}
+document.addEventListener('DOMContentLoaded', function () {
+ document.querySelectorAll('form[id^="form-branch-"]').forEach(form => {
+  form.addEventListener('submit', function (e) {
+   const branchId = form.id.replace('form-branch-', '');
+   let open = 0; const names = [];
+   _tcBoxes(branchId).forEach(cb => {
+    if (cb.getAttribute('data-initial') === '1' && !cb.checked) {
+     const n = parseInt(cb.getAttribute('data-open-leads') || '0', 10);
+     if (n > 0) { open += n; names.push(cb.getAttribute('data-name')); }
+    }
+   });
+   if (!open) return;
+   if (!window.confirm(`${open} open lead(s) of ${names.join(', ')} will be redistributed to the remaining telecallers. Continue?`)) {
+    e.preventDefault();
+    return;
+   }
+   let h = form.querySelector('input[name="confirm_redistribute"]');
+   if (!h) { h = document.createElement('input'); h.type = 'hidden'; h.name = 'confirm_redistribute'; form.appendChild(h); }
+   h.value = '1';
+  });
+ });
+});
+
 function recalcBranchTotal(branchId) {
  const card = document.getElementById(`branch-card-${branchId}`);
  if (!card) return;
@@ -560,6 +641,7 @@ function recalcBranchTotal(branchId) {
  let totalPct = 0;
  let totalExp = 0;
  let activeCount = 0;
+ let zeroActive = false;
 
  checkboxes.forEach(cb => {
  const tcId = cb.getAttribute('data-tc');
@@ -579,6 +661,7 @@ function recalcBranchTotal(branchId) {
  totalPct += val;
  } else {
  val = 0;
+ zeroActive = true;
  }
  }
  const exp = (!isNaN(val) && val >0) ? Math.round(availableCount * (val / 100.0)) : 0;
@@ -629,7 +712,7 @@ function recalcBranchTotal(branchId) {
  remEl.style.color = (totalPct === 100) ? '#047857' : '#b91c1c';
  }
 
- const isValid = (totalPct === 100 && activeCount >0);
+ const isValid = (totalPct === 100 && activeCount >0 && !zeroActive);
 
  if (badgeEl) {
  if (isValid) {

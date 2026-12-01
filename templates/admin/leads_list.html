@@ -292,16 +292,34 @@
 
  <div class="page-actions" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
 
- {% if pending_count > 0 %}
-
- <a href="{% url 'admin_retry_pending_assignments' %}" class="btn tp-btn-sm" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 700; color: #78350f; background: #fde68a; border: 1px solid #fcd34d; border-radius: var(--tp-radius-md);">
-
+ {% if pending_count > 0 or pending_older_count > 0 %}
+ <form method="post" action="{% url 'admin_retry_pending_assignments' %}" id="retry-assign-form" data-older="{{ pending_older_count }}" style="display: inline-flex; align-items: center; gap: 8px; margin: 0;">
+ {% csrf_token %}
+ <button type="submit" class="btn tp-btn-sm" data-testid="retry-assignments" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 700; color: #78350f; background: #fde68a; border: 1px solid #fcd34d; border-radius: var(--tp-radius-md);" title="Pending leads from the last {{ pending_retry_days }} days">
  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
-
  Retry Assignments ({{ pending_count }})
-
- </a>
-
+ </button>
+ {% if pending_older_count > 0 %}
+ <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 0.8rem; color: var(--tp-text-muted); cursor: pointer;">
+ <input type="checkbox" name="include_older" value="1" data-testid="retry-include-older"> include older ({{ pending_older_count }})
+ </label>
+ {% endif %}
+ </form>
+ <script>
+ (function () {
+  var f = document.getElementById('retry-assign-form');
+  if (!f) return;
+  f.addEventListener('submit', function (e) {
+   var cb = f.querySelector('input[name="include_older"]');
+   if (cb && cb.checked) {
+    var n = f.getAttribute('data-older');
+    if (!window.confirm('Also retry ' + n + ' older pending lead(s) (older than {{ pending_retry_days }} days)? They will be assigned by the current allocation rules.')) {
+     e.preventDefault();
+    }
+   }
+  });
+ })();
+ </script>
  {% endif %}
 
  <a href="{% url 'admin_duplicate_leads' %}" class="btn btn-secondary tp-btn-secondary tp-btn-sm" style="display: inline-flex; align-items: center; gap: 6px;">

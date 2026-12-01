@@ -3,7 +3,7 @@ One way for outside channels to create or update CRM leads: WhatsApp chats, Face
 Google Ads calls (CRM Call Sync app).
 
     intake_lead()            create a new lead, or update the existing one for that phone number
-    direct_assign()          give a lead to one telecaller (history + counters + activity)
+    direct_assign()          give a lead to one telecaller (history + activity; percentage counters untouched)
     system_change_status()   status change made by automation (no logged-in user)
     resolve_branch()         CRM Branch from free text ("Velachery", "T Nagar branch", ...)
     resolve_product()        CRM Product (course) from free text
@@ -240,9 +240,8 @@ def direct_assign(lead, telecaller, reason, by=None):
         branch=branch, reason=reason[:255],
         assigned_by=by if getattr(by, 'is_authenticated', False) else None,
     )
-    if branch is not None:
-        TelecallerLeadSetup.objects.filter(telecaller=telecaller, branch=branch).update(
-            current_leads_assigned=F('current_leads_assigned') + 1, updated_at=timezone.now())
+    # Direct / receiver / reception assignments are not percentage-rule assignments: they never move
+    # current_leads_assigned (that counter drives the weighted split of the engine only).
     name = telecaller.get_full_name() or telecaller.username
     log_activity(user=by or telecaller, action="Lead Auto-Assigned",
                  description=f"Lead '{lead.name}' assigned to {name} ({reason}).",
@@ -421,6 +420,7 @@ def _intake_lead_impl(
     platform=None,
     google_call_number='',
     source_detail='',
+    run_assignment_engine=True,
 ):
     """
     Centralized cross-source lead intake and duplicate governance engine.
@@ -880,7 +880,7 @@ def _intake_lead_impl(
                         'walk-in' in str(channel_name or '').lower() or
                         'walkin' in str(source or '').lower()
                     )
-                    if not is_walkin_reenquiry:
+                    if not is_walkin_reenquiry and run_assignment_engine:
                         auto_assign(existing_lead, source, by=activity_user)
                     existing_lead.refresh_from_db()
                     if existing_lead.assigned_telecaller:
@@ -1073,7 +1073,8 @@ def _intake_lead_impl(
             'walkin' in str(source or '').lower()
         )
         if not is_walkin_intake:
-            auto_assign(lead, source, by=activity_user)
+            if run_assignment_engine:   # Google Call: the receiver is assigned by the caller instead
+                auto_assign(lead, source, by=activity_user)
             lead.refresh_from_db()
 
             if lead.assigned_telecaller_id:

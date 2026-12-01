@@ -137,12 +137,14 @@ class GoogleCallIngestTests(CallSyncTestBase):
         self.assertLess(abs((due - (when + timedelta(minutes=15))).total_seconds()), 61)
 
     def test_receiver_counter_increments_in_branch_setup(self):
+        """Phase 2.9: a receiver (direct) assignment does NOT move the percentage counters."""
         setup = TelecallerLeadSetup.objects.create(telecaller=self.tc, branch=self.branch,
                                                    assignment_percentage=100)
         self.ingest([{"number": "9000000001", "call_type": "incoming", "timestamp_ms": ms(timezone.now()),
                       "duration_sec": 30}])
+        self.assertEqual(Lead.objects.get(phone="9000000001").assigned_telecaller, self.tc)
         setup.refresh_from_db()
-        self.assertEqual(setup.current_leads_assigned, 1)
+        self.assertEqual(setup.current_leads_assigned, 0)
 
     def test_existing_lead_keeps_source_status_and_telecaller(self):
         lead = Lead.objects.create(name="FB Student", phone="+91 98400 12345", source="Meta",
