@@ -34,6 +34,16 @@
 <!-- VIEW 1: BRANCH CARDS OVERVIEW (When no specific branch is selected) -->
 <!-- ========================================================================= -->
 {% if not selected_branch %}
+{% if setup_is_empty %}
+<div class="crm-card tp-card" data-testid="lead-setup-empty-hint" style="padding: 20px 24px; margin-bottom: 20px; border: 1px dashed var(--tp-surface-border); background: var(--tp-surface-card);">
+ <strong style="font-size: 1rem; color: var(--tp-text-primary);">No lead allocation is set up yet.</strong>
+ <p style="margin: 6px 0 0; color: var(--tp-text-muted); font-size: 0.9rem; line-height: 1.5;">
+  Pick a branch below, tick the telecallers who should receive its leads and save. The split is equal by default
+  ("All sources"); you can lock a telecaller's percentage or add a rule for one lead source later.
+  Until a branch is set up, its new leads stay in Pending Assignment.
+ </p>
+</div>
+{% endif %}
 <div style="margin-bottom: 16px;">
  <!----
  <h2 style="font-size: 1.15rem; font-weight: 700; color: var(--text-main); margin: 0 0 4px 0; text-transform: uppercase; letter-spacing: 0.04em;">

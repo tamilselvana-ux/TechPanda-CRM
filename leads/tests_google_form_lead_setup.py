@@ -334,8 +334,8 @@ class GoogleFormAndLeadSetupTests(TestCase):
 
     def test_extra_telecaller_handling(self):
         """
-        Verify that adding a new Telecaller to a branch automatically makes them
-        available in Settings -> Lead Setup.
+        A new telecaller in a branch is listed on that branch's Lead Setup page straight away
+        (no setup row is seeded for them: they get one when the branch allocation is saved).
         """
         new_tc = User.objects.create_user(
             username='new_staff_tc',
@@ -345,9 +345,7 @@ class GoogleFormAndLeadSetupTests(TestCase):
             password='TechPanda@2026'
         )
 
-        response = self.client.get(reverse('admin_lead_setup'))
+        response = self.client.get(reverse('admin_lead_setup'), {'branch_id': self.branch_tnagar.id})
         self.assertEqual(response.status_code, 200)
-
-        # Check TelecallerLeadSetup was automatically created
-        setup_exists = TelecallerLeadSetup.objects.filter(telecaller=new_tc, branch=self.branch_tnagar).exists()
-        self.assertTrue(setup_exists)
+        self.assertContains(response, '@new_staff_tc')
+        self.assertFalse(TelecallerLeadSetup.objects.filter(telecaller=new_tc).exists())
