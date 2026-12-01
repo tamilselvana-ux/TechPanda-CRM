@@ -177,7 +177,7 @@ class FacebookToCRMTests(TestCase):
         self.assertEqual(Lead.objects.filter(source="Facebook").count(), 2)
         page = self.client.get(reverse("fb_leads:facebook_leads"))
         self.assertContains(page, "Arun")
-        self.assertContains(page, "New lead")
+        self.assertContains(page, 'title="This form created the lead">New</span>')
         self.client.force_login(self.tc)
         self.assertEqual(self.client.get(reverse("fb_leads:facebook_leads")).status_code, 403)
 
