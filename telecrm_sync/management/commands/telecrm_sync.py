@@ -379,25 +379,35 @@ class Command(BaseCommand):
 
                     lead_actions = actions_by_lead_id.get(lid, [])
 
-                    crm_lead, tc_lead, was_created = ingest_or_merge_lead(
-                        raw_lead=raw_lead,
-                        actions=lead_actions,
-                        user_cache=user_cache
-                    )
+                    # One bad lead must never fail the whole run (and trip the circuit breaker):
+                    # each lead gets its own savepoint; a failure is rolled back, logged and recorded.
+                    try:
+                        with transaction.atomic():
+                            crm_lead, tc_lead, was_created = ingest_or_merge_lead(
+                                raw_lead=raw_lead,
+                                actions=lead_actions,
+                                user_cache=user_cache
+                            )
+                            mapped_count = 0
+                            if lead_actions:
+                                mapped_count = ingest_lead_actions(
+                                    lead=crm_lead,
+                                    tc_lead=tc_lead,
+                                    raw_actions=lead_actions,
+                                    user_cache=user_cache
+                                )
+                    except Exception as exc:
+                        logger.exception("TeleCRM sync: lead %s skipped: %s", lid, exc)
+                        errors = list(sync_run.errors or [])
+                        errors.append({"telecrm_id": str(lid), "error": f"{type(exc).__name__}: {exc}"[:500]})
+                        sync_run.errors = errors
+                        continue
 
                     if was_created:
                         sync_run.leads_created += 1
                     else:
                         sync_run.leads_merged += 1
-
-                    if lead_actions:
-                        mapped_count = ingest_lead_actions(
-                            lead=crm_lead,
-                            tc_lead=tc_lead,
-                            raw_actions=lead_actions,
-                            user_cache=user_cache
-                        )
-                        sync_run.actions_created += mapped_count
+                    sync_run.actions_created += mapped_count
 
     def _handle_failure_streak(self, sync_run: TeleCRMSyncRun, exc: Exception):
         """Circuit breaker: alerts administrators if 3 consecutive sync runs fail."""
