@@ -504,17 +504,18 @@ def _intake_lead_impl(
                 match_q = Q(phone=number)
             else:
                 target_10 = number[-10:] if len(number) >= 10 else number
-                match_q = Q(normalized_phone=target_10) | Q(phone=number) | Q(phone__endswith=target_10) | Q(alternate_phone__endswith=target_10)
-                if len(target_10) == 10 and target_10[0] in '6789':
-                    # Leads saved from a spreadsheet number cell before the ".0" fix: "+<10 digits>0".
-                    broken = f"+{target_10}0"
-                    match_q |= Q(phone=broken) | Q(normalized_phone=broken)
+                from .duplicates import phone_match_variants
+                variants = phone_match_variants(target_10)   # includes the broken "+<10 digits>0" form
+                match_q = (Q(normalized_phone=target_10) | Q(phone=number) | Q(phone__endswith=target_10)
+                           | Q(alternate_phone__endswith=target_10)
+                           | Q(normalized_phone__in=variants) | Q(phone__in=variants))
 
         existing_lead = None
         if match_q:
             existing_lead = (
                 Lead.objects.select_for_update()
                 .filter(match_q)
+                .exclude(is_deleted=True)
                 .order_by('id')
                 .first()
             )

@@ -747,18 +747,27 @@ def _sync_followup_for_lead(
 
     target_status = FollowUpStatus.OVERDUE if f_date < today_ist else FollowUpStatus.PENDING
     f_assignee = assigned_telecaller or assigned_counselor or assigned_sales_head
-    FollowUp.objects.get_or_create(
-        lead=lead,
-        follow_up_date=f_date,
-        defaults={
-            "follow_up_time": followup_dt.astimezone(KOLKATA_TZ).time() if followup_dt.tzinfo else followup_dt.time(),
-            "assigned_user": f_assignee,
-            "telecaller": assigned_telecaller,
-            "manager": assigned_sales_head,
-            "status": target_status,
-            "notes": "Follow-up synced from TeleCRM",
-        }
-    )
+    # get_or_create() raised MultipleObjectsReturned when a lead already had 2+ follow-ups on that
+    # date, failing the whole sync run. Use the latest one; create only when there is none.
+    existing = FollowUp.objects.filter(lead=lead, follow_up_date=f_date).order_by('-id')
+    latest = existing.first()
+    if latest is not None:
+        if existing.count() > 1:
+            logger.warning(
+                "TeleCRM follow-up sync: lead #%s has %s follow-ups on %s; using the latest (#%s).",
+                lead.pk, existing.count(), f_date, latest.pk,
+            )
+    else:
+        FollowUp.objects.create(
+            lead=lead,
+            follow_up_date=f_date,
+            follow_up_time=followup_dt.astimezone(KOLKATA_TZ).time() if followup_dt.tzinfo else followup_dt.time(),
+            assigned_user=f_assignee,
+            telecaller=assigned_telecaller,
+            manager=assigned_sales_head,
+            status=target_status,
+            notes="Follow-up synced from TeleCRM",
+        )
     return "overdue" if target_status == FollowUpStatus.OVERDUE else "pending"
 
 
