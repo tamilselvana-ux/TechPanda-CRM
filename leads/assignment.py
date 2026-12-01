@@ -19,7 +19,9 @@ def assign_new_lead(lead, branch=None, source="Google Sheet", triggered_by=None,
     A group is usable when its configured active rows add up to exactly 100% (any rows when
     exclude_telecaller is given, e.g. SLA escalation / redistribution). Leads only go to telecallers
     who are active and on duty (is_on_duty=False = on leave: skipped, the others share).
-    Leads without a branch skip the branch levels and use the Centralized rules.
+    A ticked telecaller is eligible with or without a branch / counselor (one Centralized pool of
+    branchless telecallers is the normal setup). Leads without a branch use the Centralized rules.
+    The lead always keeps its own branch; only the telecaller comes from the rule.
     """
     from .models import TelecallerLeadSetup, LeadOwnerType, LeadAssignmentHistory, normalize_lead_source
     from .allocation_rules import CENTRAL_BRANCH_NAME
@@ -53,7 +55,7 @@ def assign_new_lead(lead, branch=None, source="Google Sheet", triggered_by=None,
             return TelecallerLeadSetup.objects.select_for_update().filter(
                 branch=branch_obj, is_active=True, assignment_percentage__gt=0,
                 telecaller__is_active=True, telecaller__role=UserRole.TELECALLER,
-            ).exclude(telecaller__counselor__isnull=True, telecaller__branch__isnull=True)
+            )
 
         levels = []   # (label, queryset of configured rows)
         if target_branch is not None:
@@ -128,11 +130,12 @@ def assign_new_lead(lead, branch=None, source="Google Sheet", triggered_by=None,
             return False
 
         # Identify assigned manager (Sales Head with access to this branch)
+        # Sales Head from the LEAD's branch (the telecaller may have no branch); none -> any active one.
         selected_manager = User.objects.filter(
             role=UserRole.SALES_HEAD,
             branch_access__branch=target_branch,
             is_active=True
-        ).annotate(cnt=Count('manager_leads')).order_by('cnt', 'id').first()
+        ).annotate(cnt=Count('manager_leads')).order_by('cnt', 'id').first() if target_branch is not None else None
         if not selected_manager:
             selected_manager = User.objects.filter(role=UserRole.SALES_HEAD, is_active=True).first()
 
@@ -260,11 +263,7 @@ def apply_branch_lead_distribution(branch, user=None, source=None) -> tuple[int,
             telecaller__is_active=True,
             telecaller__role=UserRole.TELECALLER,
         )
-        if not is_central:
-            setups_qs = setups_qs.exclude(
-                telecaller__counselor__isnull=True,
-                telecaller__branch__isnull=True
-            )
+        # Ticked telecallers are eligible with or without a branch / counselor.
         if norm_source:
             setups_qs = setups_qs.filter(source=norm_source)
         else:
@@ -364,11 +363,9 @@ def apply_branch_lead_distribution(branch, user=None, source=None) -> tuple[int,
             ).first()
 
             previous_telecaller = lead.assigned_telecaller
-            if not lead.branch or is_central:
-                if not lead.branch:
-                    lead.branch = selected_tc.branch or branch
-            else:
+            if not is_central:
                 lead.branch = branch
+            # Centralized: the lead keeps its own branch (or none); only the telecaller comes from the pool.
 
             target_lead_branch = lead.branch or branch
             selected_mgr = User.objects.filter(

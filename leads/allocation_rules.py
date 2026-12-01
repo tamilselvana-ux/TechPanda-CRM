@@ -118,11 +118,11 @@ def reset_group_counters(branch, source):
 
 # ---------------------------------------------------------------- open leads of a telecaller
 def open_leads_qs(telecaller, branch):
-    """Open, non-deleted leads of a telecaller in this branch (Centralized: leads without a branch)."""
+    """Open, non-deleted leads of a telecaller in this branch (Centralized: in ALL branches and none)."""
     from .models import Lead
     qs = Lead.objects.filter(assigned_telecaller=telecaller, is_deleted=False).exclude(status__in=CLOSED_STATUSES)
     if branch is not None and branch.name == CENTRAL_BRANCH_NAME:
-        return qs.filter(branch__isnull=True)
+        return qs
     return qs.filter(branch=branch)
 
 
@@ -167,9 +167,6 @@ def retry_candidates(branch=None, include_older=False, days=None):
     if not include_older:
         since = timezone.now() - datetime.timedelta(days=days or retry_days())
         qs = qs.filter(created_at__gte=since)
-    if branch is not None:
-        if branch.name == CENTRAL_BRANCH_NAME:
-            qs = qs.filter(branch__isnull=True)
-        else:
-            qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True))
+    if branch is not None and branch.name != CENTRAL_BRANCH_NAME:   # Centralized = every branch
+        qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True))
     return qs
