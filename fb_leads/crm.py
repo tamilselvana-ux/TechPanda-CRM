@@ -10,6 +10,7 @@ Branch of a new Facebook lead (needed for the CRM's branch assignment):
 Course: an answer whose question name contains "course" / "program", else the form name.
 """
 import logging
+import re
 
 from leads import intake
 
@@ -17,6 +18,32 @@ log = logging.getLogger('crm')
 
 SOURCE = "Facebook"
 CHANNEL = "Facebook"
+
+# Lead.phone is varchar(20); Meta forms sometimes send several numbers or free text.
+LEAD_PHONE_MAX = 20
+# An Indian mobile: optional +91 / 91 / 0 prefix, then 6-9 and 9 more digits (spaces/dashes allowed).
+_INDIAN_MOBILE_RE = re.compile(r'(?<!\d)(?:\+?91[\s-]*|0)?([6-9](?:[\s-]?\d){9})(?!\d)')
+
+
+def clean_meta_phone(raw):
+    """
+    Returns (phone_for_intake, raw_note).
+
+    - A valid Indian mobile in the value -> its 10 digits; raw_note is the full raw value when it
+      held anything beyond that number (several numbers, text), else ''.
+    - No Indian mobile but the value fits Lead.phone -> unchanged (foreign numbers keep working).
+    - No Indian mobile and too long for Lead.phone -> ('', raw) so the caller can report it
+      instead of failing with MySQL 1406.
+    """
+    raw = str(raw or '').strip()
+    m = _INDIAN_MOBILE_RE.search(raw)
+    if m:
+        mobile = re.sub(r'\D', '', m.group(1))
+        extra = re.sub(re.escape(m.group(0)), '', raw, count=1).strip(' ,;/|-')
+        return mobile, (raw if extra else '')
+    if len(raw) <= LEAD_PHONE_MAX:
+        return raw, ''
+    return '', raw
 
 def resolve_meta_source_and_channel(fb_lead):
     """
@@ -117,8 +144,19 @@ def push_to_crm(fb_lead):
 
         src_name, chan_name, plat_code, prefix = resolve_meta_source_and_channel(fb_lead)
 
+        phone, raw_phone_note = clean_meta_phone(raw_phone)
+        if not phone:
+            raise ValueError(
+                f"No valid 10-digit Indian mobile in phone value and it is longer than "
+                f"{LEAD_PHONE_MAX} characters: {raw_phone[:200]!r}"
+            )
+        note = prefix + (_summary(fb_lead) or "new form submission")
+        if raw_phone_note:
+            note += f" · Phone as submitted: {raw_phone_note}"
+            payload.setdefault('raw_phone', raw_phone_note)
+
         lead, created = intake.intake_lead(
-            phone=raw_phone,
+            phone=phone,
             source=src_name,
             channel_name=chan_name,
             platform=plat_code,
@@ -126,10 +164,14 @@ def push_to_crm(fb_lead):
             email=fb_lead.email,
             branch=branch_for(fb_lead),
             product=product_for(fb_lead),
-            note=prefix + (_summary(fb_lead) or "new form submission"),
+            note=note,
             provider_event_id=fb_lead.leadgen_id,
-            incoming_timestamp=getattr(fb_lead, 'created_time', None),
+            # When the person submitted the form (Meta's created_time is stored as
+            # created_on_facebook); the 10-day duplicate rule compares against this, not push time.
+            incoming_timestamp=fb_lead.created_on_facebook,
             data_payload=payload,
+            facebook_lead=fb_lead,
+            enquiry_occurred_at=fb_lead.created_on_facebook or fb_lead.received_at,
         )
 
         from leads.qualification import autofill_lead_qualification

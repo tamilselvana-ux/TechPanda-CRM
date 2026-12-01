@@ -168,6 +168,10 @@ class Lead(models.Model):
     )
     notes = models.TextField(blank=True, default='')
     source = models.CharField(max_length=50, default='Manual', blank=True, db_index=True)
+    source_detail = models.CharField(
+        max_length=255, blank=True, default='', db_default='',
+        help_text="Sub-source: website page / form name, WhatsApp number, Excel file name...",
+    )
     PLATFORM_CHOICES = (
         ('facebook', 'Facebook'),
         ('instagram', 'Instagram'),
@@ -357,6 +361,45 @@ class Lead(models.Model):
             if num:
                 return num
         return ''
+
+    @property
+    def owner_summary(self) -> dict:
+        """
+        Who owns this lead, for list pages: {'name', 'kind', 'title'}.
+
+        assignment_status alone is not an owner ("Assigned" is also set for counselor-owned
+        leads), so resolve the actual person: the current owner type's user first, then
+        telecaller > counselor > branch head > sales head. A lead waiting in its branch
+        allocation pool shows "Pending · <branch> pool"; nothing at all -> "Unassigned".
+        Select-related assigned_telecaller / assigned_counselor / assigned_branch_head /
+        assigned_sales_head / branch to avoid extra queries.
+        """
+        def person(user, kind):
+            return {'name': user.get_full_name() or user.username, 'kind': kind, 'title': ''}
+
+        by_type = {
+            LeadOwnerType.TELECALLER: (self.assigned_telecaller_id, 'assigned_telecaller', 'Telecaller'),
+            LeadOwnerType.COUNSELOR: (self.assigned_counselor_id, 'assigned_counselor', 'Counselor'),
+            LeadOwnerType.BRANCH_HEAD: (self.assigned_branch_head_id, 'assigned_branch_head', 'Branch head'),
+            LeadOwnerType.SALES_HEAD: (self.assigned_sales_head_id, 'assigned_sales_head', 'Sales head'),
+        }
+        current = by_type.get(self.current_owner_type)
+        if current and current[0]:
+            return person(getattr(self, current[1]), current[2])
+        for user_id, attr, kind in (by_type[LeadOwnerType.TELECALLER], by_type[LeadOwnerType.COUNSELOR],
+                                    by_type[LeadOwnerType.BRANCH_HEAD]):
+            if user_id:
+                return person(getattr(self, attr), kind)
+        if str(self.assignment_status or '').lower().startswith('pending'):
+            branch = self.branch.name if self.branch_id else 'no branch'
+            title = self.pending_assignment_reason or 'Waiting for branch allocation'
+            if self.assigned_sales_head_id:
+                sh = self.assigned_sales_head
+                title += f" (sales head: {sh.get_full_name() or sh.username})"
+            return {'name': f"Pending · {branch} pool", 'kind': 'Pool', 'title': title}
+        if self.assigned_sales_head_id:
+            return person(self.assigned_sales_head, 'Sales head')
+        return {'name': 'Unassigned', 'kind': '', 'title': ''}
 
     @property
     def has_duplicate_attempts(self):
@@ -755,6 +798,10 @@ class GoogleSheetSyncHistory(models.Model):
     skipped = models.IntegerField(default=0)
     failed = models.IntegerField(default=0)
     assigned_leads = models.IntegerField(default=0)
+    phone_mismatches = models.IntegerField(
+        default=0, db_default=0,
+        help_text="Existing leads whose sheet phone differs from the CRM phone (recorded, not applied)",
+    )
     status = models.CharField(max_length=50, default='Completed')
     error_summary = models.TextField(blank=True, default='')
 
@@ -853,7 +900,8 @@ def normalize_lead_source(src: str, platform: str = '') -> str:
         return 'Facebook'
     if 'sheet' in sl:
         return 'Google Sheets'
-    if 'google call' in sl or 'call' in sl:
+    # TeleCRM "Call Logs" is not a Google Ads call (it was stored as "Phone" before).
+    if 'google call' in sl or ('call' in sl and 'call log' not in sl):
         return 'Google Call'
     if 'web' in sl or 'google ad' in sl or 'seo' in sl:
         return 'Website'
@@ -1076,3 +1124,5 @@ from .models_enrollment import (
 from .models_offers import ApprovedOffer, ApprovedOfferCategory
 
 
+
+from .models_enquiry import EnquirySource, LeadEnquiry, enquiry_source_for  # noqa: E402,F401

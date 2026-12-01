@@ -72,6 +72,35 @@ def get_field_value(row_dict: dict, mapped_col: Optional[str], *candidate_names:
     return ''
 
 
+def _note_sheet_phone_mismatch(lead, sheet_phone, row_idx):
+    """
+    The sheet sync never changes an existing lead's phone. When the sheet's (normalised) phone
+    differs from the lead's, record it on the lead instead: custom_fields['sheet_phone_mismatch'].
+    Returns (differs, custom_fields_changed). The phone repair is a separate, reviewed command.
+    """
+    if not sheet_phone or str(sheet_phone).startswith('NoPhone-'):
+        return False, False
+    stored = str(lead.phone or '')
+    if stored == sheet_phone or (normalize_phone(stored) if stored else '') == sheet_phone:
+        return False, False
+    from leads.sources import classify_stored_phone
+    kind, fixed = classify_stored_phone(stored)
+    entry = {
+        'stored': stored,
+        'sheet': sheet_phone,
+        'kind': 'float_artifact' if (kind == 'float_artifact' and fixed == str(sheet_phone)[-10:]) else 'different',
+        'row': row_idx,
+    }
+    cf = dict(lead.custom_fields) if isinstance(lead.custom_fields, dict) else {}
+    previous = {k: v for k, v in (cf.get('sheet_phone_mismatch') or {}).items() if k != 'seen_at'}
+    if previous == entry:
+        return True, False
+    entry['seen_at'] = timezone.now().isoformat()
+    cf['sheet_phone_mismatch'] = entry
+    lead.custom_fields = cf
+    return True, True
+
+
 def parse_flexible_date(val: Any) -> Optional[datetime.date]:
     """Parses various date formats from spreadsheets into date object."""
     if not val:
@@ -214,6 +243,7 @@ def sync_connection(
     created_count = 0
     updated_count = 0
     unchanged_count = 0
+    phone_mismatch_count = 0
     skipped_count = 0
     errors_list: list[str] = []
     seen_row_identifiers: set[str] = set()
@@ -293,6 +323,15 @@ def sync_connection(
             product_val = get_field_value(r, product_col, 'Product', 'Course', 'Wat course are you looking for ?', 'What course are you looking for?', 'Courses', 'Interested Course', 'படிப்பு')
             branch_val = get_field_value(r, branch_col, 'Branch', 'City', 'Preferred Branch', 'Location', 'Center', 'கிளை')
             channel_val = get_field_value(r, channel_col, 'Channel', 'Lead Source', 'Source', 'Platform')
+            # Website form rows: channel "SEO" / "Ads" + form / page name -> Google SEO / Google Ads /
+            # Website, with the form / page text as source_detail. Other sheets stay "Google Sheets".
+            from leads.sources import sheet_channel_value, sheet_form_value, sheet_website_source
+            form_val = sheet_form_value(r)
+            # Website channel from the sheet's own "Channel" column when it has one (the generic
+            # lookup above also accepts "Source", which on the website sheet is the form / page).
+            web_channel = sheet_channel_value(r, channel_val)
+            website = sheet_website_source(web_channel, form_val, f"{connection.name} {connection.worksheet_name}")
+            row_source, row_source_detail = website if website else ('Google Sheets', '')
             status_val = get_field_value(r, status_col, 'Status', 'Lead Status')
             notes_val = get_field_value(r, notes_col, 'Notes', 'Remarks', 'Comments / Questions', 'What you looking for?', 'What is your current status?', 'Comments', 'Feedback', 'குறிப்புகள்')
             gender_val = get_field_value(r, gender_col, 'Gender', 'Sex', 'பாலினம்')
@@ -336,6 +375,7 @@ def sync_connection(
                     continue
 
             # Normalization
+            phone_raw_cell, alt_raw_cell = phone_val, alt_phone_val
             norm_phone = normalize_phone(phone_val)
             if norm_phone:
                 phone_val = norm_phone
@@ -346,6 +386,11 @@ def sync_connection(
             norm_alt = normalize_phone(alt_phone_val)
             if norm_alt:
                 alt_phone_val = norm_alt
+
+            # The same values as the sync produced before the spreadsheet ".0" fix, so a row whose
+            # content did not change is not treated as changed just because normalisation improved.
+            legacy_phone = (normalize_phone(phone_raw_cell, strip_spreadsheet_number=False) or phone_raw_cell)[:20]
+            legacy_alt = normalize_phone(alt_raw_cell, strip_spreadsheet_number=False) or alt_raw_cell
 
             # Resolve Foreign Keys: Branch, Product, Channel, Counselor
             branch_obj = connection.branch
@@ -422,6 +467,9 @@ def sync_connection(
                 'call_notes': sheet_call_note,
             }
             row_hash = compute_row_hash(mapped_snapshot)
+            legacy_hash = row_hash
+            if legacy_phone != phone_val or legacy_alt != alt_phone_val:
+                legacy_hash = compute_row_hash({**mapped_snapshot, 'phone': legacy_phone, 'alternate_phone': legacy_alt})
 
             # Check existing RowMapping (idempotent upsert via external row identifier)
             row_mapping = GoogleSheetRowMapping.objects.filter(
@@ -434,26 +482,50 @@ def sync_connection(
                 if row_mapping.row_identifier != row_id and not dry_run:
                     row_mapping.row_identifier = row_id
                     row_mapping.save(update_fields=['row_identifier', 'updated_at'])
-                if row_mapping.row_data_hash != row_hash:
-                    # In-place non-destructive update: Sheet -> CRM (protect non-blanks)
+                if row_mapping.row_data_hash != row_hash and row_mapping.row_data_hash == legacy_hash:
+                    # Only the phone normalisation changed (spreadsheet ".0" fix): the row content is
+                    # the same, so the lead is left alone. A phone difference is recorded, not applied.
+                    differs, cf_changed = _note_sheet_phone_mismatch(lead, phone_val, row_idx)
+                    if differs:
+                        phone_mismatch_count += 1
+                    if not dry_run:
+                        if cf_changed:
+                            lead.__class__.objects.filter(pk=lead.pk).update(custom_fields=lead.custom_fields)
+                        row_mapping.row_data_hash = row_hash
+                        row_mapping.row_index = row_idx
+                        row_mapping.source_status = 'Active'
+                        row_mapping.save(update_fields=['row_data_hash', 'row_index', 'source_status', 'updated_at'])
+                    unchanged_count += 1
+                    if len(sample_preview_actions) < 10:
+                        sample_preview_actions.append({
+                            'row': row_idx,
+                            'action': 'UNCHANGED',
+                            'name': name_val,
+                            'phone': phone_val,
+                            'reason': 'Only phone normalisation changed; lead left as is.'
+                        })
+                elif row_mapping.row_data_hash != row_hash:
+                    # In-place non-destructive update: Sheet -> CRM. Existing CRM data wins:
+                    # the phone is never changed, status / branch / owner are only filled when blank.
                     if not dry_run:
                         if name_val and lead.name != name_val:
                             lead.name = name_val
-                        if phone_val and lead.phone != phone_val:
-                            lead.phone = phone_val
-                            lead.normalized_phone = normalize_phone(phone_val)
+                        differs, _cf_changed = _note_sheet_phone_mismatch(lead, phone_val, row_idx)
+                        if differs:
+                            phone_mismatch_count += 1
                         if email_val and lead.email != email_val:
                             lead.email = email_val
-                        if alt_phone_val and getattr(lead, 'alternate_phone', None) != alt_phone_val:
+                        if alt_phone_val and not getattr(lead, 'alternate_phone', None):
                             lead.alternate_phone = alt_phone_val
                         if product_obj and lead.product != product_obj:
                             lead.product = product_obj
-                        if branch_obj and lead.branch != branch_obj:
+                        if branch_obj and not lead.branch_id:
                             lead.branch = branch_obj
-                        if counselor_obj and (not lead.assigned_counselor or lead.assigned_counselor != counselor_obj):
+                        if counselor_obj and not lead.assigned_counselor_id and not lead.assigned_telecaller_id:
                             lead.assigned_counselor = counselor_obj
                             lead.assignment_status = 'Assigned'
-                        if resolved_status and lead.status != resolved_status:
+                        # Status: only an explicit sheet status, and only on a lead nobody has worked yet.
+                        if status_val and resolved_status and lead.status == LeadStatus.NEW and lead.status != resolved_status:
                             lead.status = resolved_status
                         if resolved_date and not lead.center_visit_date:
                             lead.center_visit_date = resolved_date
@@ -549,6 +621,8 @@ def sync_connection(
 
                 row_payload = dict(r)
                 row_payload.update(mapped_snapshot)
+                row_payload['sheet_channel'] = web_channel
+                row_payload['sheet_form'] = form_val
                 if unmapped_answers:
                     row_payload['all_answers'] = unmapped_answers
 
@@ -558,7 +632,8 @@ def sync_connection(
                     clean_phone = phone_val if p10 else (phone_val or f"NoPhone-{connection.id}-{row_idx}")
                     intake_res = CentralizedLeadIntakeService.ingest(
                         phone=clean_phone,
-                        source='Google Sheets',
+                        source=row_source,
+                        source_detail=row_source_detail,
                         channel_name=channel_obj.name if channel_obj else 'Google Sheets',
                         name=name_val or f"{connection.name} Lead",
                         email=email_val,
@@ -630,6 +705,11 @@ def sync_connection(
                             logger.info(f"Call history intake note: {e}")
                     if location_val:
                         t_custom['location'] = location_val
+                    # Keep the raw channel / form cells (they used to be lost after Channel lookup).
+                    if web_channel and 'sheet_channel' not in t_custom:
+                        t_custom['sheet_channel'] = web_channel
+                    if form_val and 'sheet_form' not in t_custom:
+                        t_custom['sheet_form'] = form_val
                     if unmapped_answers:
                         t_custom['all_answers'] = unmapped_answers
                     target_lead.custom_fields = t_custom
@@ -707,6 +787,7 @@ def sync_connection(
             skipped=skipped_count + unchanged_count,
             failed=len(errors_list),
             assigned_leads=created_count,
+            phone_mismatches=phone_mismatch_count,
             status=sync_status,
             error_summary="\n".join(errors_list[:50])
         )
@@ -750,6 +831,7 @@ def sync_connection(
         'updated': updated_count,
         'updated_leads': updated_count,
         'unchanged': unchanged_count,
+        'phone_mismatches': phone_mismatch_count,
         'skipped': skipped_count,
         'errors': len(errors_list),
         'failed': len(errors_list),

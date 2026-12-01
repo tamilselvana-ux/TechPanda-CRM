@@ -15,12 +15,15 @@
   .gc-num-count { color: #475569; font-family: inherit; }
   .gc-badge { display: inline-flex; align-items: center; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; border-radius: 4px; padding: 2px 7px; font-size: 0.775rem; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; }
   .gc-label { font-size: 0.8rem; font-weight: 700; color: var(--tp-text-muted); text-transform: uppercase; margin-bottom: 4px; display: block; }
+  .gc-sub { margin-top: 2px; font-size: 0.74rem; color: var(--tp-text-muted); }
+  .gc-new { background: #dcfce7; color: #15803d; }
+  .gc-repeat { background: #fef3c7; color: #b45309; }
 </style>
 
 <div class="page-header">
   <div class="page-title-group">
     <h1>Google Call Leads</h1>
-    <p>Leads that called a branch Google Call number. Click a branch or a number to filter.</p>
+    <p>Every call to a branch Google Call number, including calls from people who are already leads. Click a branch or a number to filter.</p>
   </div>
 </div>
 
@@ -28,25 +31,38 @@
   <a href="?{% if q %}q={{ q|urlencode }}&{% endif %}{% if status_filter %}status={{ status_filter|urlencode }}&{% endif %}{% if date_from %}date_from={{ date_from }}&{% endif %}{% if date_to %}date_to={{ date_to }}{% endif %}" class="gc-card {% if not gbranch %}active{% endif %}">
     <div class="gc-card-head">
       <span class="gc-card-name">All branches</span>
-      <span class="gc-card-count">{{ total }}</span>
+      <span class="gc-card-count" title="Calls">{{ total }}</span>
     </div>
-    <div style="margin-top: 6px; font-size: 0.78rem; color: var(--tp-text-muted);">Every Google Call lead</div>
+    <div class="gc-sub">calls · {{ total_leads }} unique lead{{ total_leads|pluralize }}</div>
   </a>
   {% for b in branch_cards %}
   <div class="gc-card {% if gbranch == b.key %}active{% endif %}">
     <a href="?gbranch={{ b.key }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if status_filter %}&status={{ status_filter|urlencode }}{% endif %}{% if date_from %}&date_from={{ date_from }}{% endif %}{% if date_to %}&date_to={{ date_to }}{% endif %}" style="text-decoration: none; color: inherit;" title="All {{ b.name }} Google Call leads">
       <div class="gc-card-head">
         <span class="gc-card-name">{{ b.name }}</span>
-        <span class="gc-card-count">{{ b.count }}</span>
+        <span class="gc-card-count" title="Calls">{{ b.count }}</span>
       </div>
+      <div class="gc-sub">calls · {{ b.leads }} unique lead{{ b.leads|pluralize }}</div>
     </a>
     {% for n in b.numbers %}
-    <a href="?number={{ n.clean }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if status_filter %}&status={{ status_filter|urlencode }}{% endif %}{% if date_from %}&date_from={{ date_from }}{% endif %}{% if date_to %}&date_to={{ date_to }}{% endif %}" class="gc-num {% if number == n.clean %}active{% endif %}" title="Only leads that called {{ n.formatted }}">
-      <span>{{ n.formatted }}</span><span class="gc-num-count">{{ n.count }}</span>
+    <a href="?number={{ n.clean }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if status_filter %}&status={{ status_filter|urlencode }}{% endif %}{% if date_from %}&date_from={{ date_from }}{% endif %}{% if date_to %}&date_to={{ date_to }}{% endif %}" class="gc-num {% if number == n.clean %}active{% endif %}" title="{{ n.count }} call{{ n.count|pluralize }} from {{ n.leads }} lead{{ n.leads|pluralize }} to {{ n.formatted }}">
+      <span>{{ n.formatted }}</span><span class="gc-num-count">{{ n.count }} / {{ n.leads }}</span>
     </a>
     {% endfor %}
+    {% if b.no_number %}
+    <div class="gc-num" style="color: var(--tp-text-muted); background: transparent; font-family: inherit;" title="Calls matched to {{ b.name }} by branch name; the receiving phone gave no Google number">
+      <span>No number recorded</span><span class="gc-num-count">{{ b.no_number }}</span>
+    </div>
+    {% endif %}
   </div>
   {% endfor %}
+  <a href="?gbranch=none{% if q %}&q={{ q|urlencode }}{% endif %}{% if status_filter %}&status={{ status_filter|urlencode }}{% endif %}{% if date_from %}&date_from={{ date_from }}{% endif %}{% if date_to %}&date_to={{ date_to }}{% endif %}" class="gc-card {% if gbranch == 'none' %}active{% endif %}" style="border-left-color: #cbd5e1;" title="Calls with no Google number and no branch (e.g. from phones whose user has no branch)">
+    <div class="gc-card-head">
+      <span class="gc-card-name">No branch</span>
+      <span class="gc-card-count" title="Calls">{{ no_branch_card.count }}</span>
+    </div>
+    <div class="gc-sub">calls · {{ no_branch_card.leads }} unique lead{{ no_branch_card.leads|pluralize }}</div>
+  </a>
 </div>
 
 <div class="filter-card" style="margin-bottom: 20px; padding: 16px 20px;">
@@ -99,41 +115,43 @@
       <table class="crm-table" style="width: 100%;">
         <thead>
           <tr>
-            <th>Received</th>
-            <th>Name</th>
-            <th>Phone</th>
+            <th>Call time</th>
+            <th>Caller</th>
             <th>Google Call No</th>
             <th>Branch</th>
-            <th>Status</th>
-            <th>Assignee</th>
+            <th>Enquiry</th>
+            <th>Lead</th>
+            <th>Owner</th>
+            <th>Lead status</th>
           </tr>
         </thead>
         <tbody>
-          {% for ld in page.object_list %}
+          {% for enq in page.object_list %}{% with ld=enq.lead %}
           <tr>
-            <td style="white-space: nowrap;">{{ ld.created_at|date:"d M Y, h:i A" }}</td>
-            <td><a href="{% url lead_url_name ld.pk %}" style="font-weight: 600;">{{ ld.name|default:"—" }}</a>{% if ld.email %}<br><span style="color: var(--text-muted); font-size: 0.8rem;">{{ ld.email }}</span>{% endif %}</td>
-            <td><a href="tel:{{ ld.phone }}" style="font-family: monospace;">{{ ld.phone|default:"—" }}</a></td>
-            <td>{% if ld.google_call_number_display %}<span class="gc-badge">{{ ld.google_call_number_display }}</span>{% else %}<span style="color: #cbd5e1;">—</span>{% endif %}</td>
-            <td>{{ ld.branch.name|default:"No branch" }}</td>
+            <td style="white-space: nowrap;">{{ enq.occurred_at|date:"d M Y, h:i A" }}</td>
+            <td><strong>{{ ld.name|default:"—" }}</strong><br><a href="tel:{{ ld.phone }}" style="font-family: monospace; font-size: 0.85rem;">{{ ld.phone|default:"—" }}</a></td>
+            <td>{% if enq.google_call_number %}<span class="gc-badge">{{ enq.google_call_number }}</span>{% else %}<span style="color: #cbd5e1;">—</span>{% endif %}</td>
+            <td>{% if enq.branch %}{{ enq.branch.name }}{% elif ld.branch %}{{ ld.branch.name }}{% else %}<span style="color: var(--text-muted);">No branch</span>{% endif %}</td>
+            <td>{% if enq.is_new_lead %}<span class="badge gc-new" title="This call created the lead">New</span>{% else %}<span class="badge gc-repeat" title="Caller was already a lead (first source: {{ ld.source|default:'unknown' }})">Repeat</span>{% endif %}</td>
+            <td style="white-space: nowrap;"><a href="{% url lead_url_name ld.pk %}" style="font-weight: 600;">#{{ ld.pk }}</a>{% if not enq.is_new_lead and ld.source %}<br><span style="color: var(--text-muted); font-size: 0.75rem;">first: {{ ld.source }}</span>{% endif %}</td>
+            <td style="font-size: 0.85rem;">{% with o=ld.owner_summary %}{% if o.kind and o.kind != 'Pool' %}{{ o.name }}<br><span style="color: var(--text-muted); font-size: 0.75rem;">{{ o.kind }}</span>{% else %}<span style="color: var(--text-muted);"{% if o.title %} title="{{ o.title }}"{% endif %}>{{ o.name }}</span>{% endif %}{% endwith %}</td>
             <td><span class="badge" style="background: #f1f5f9; color: #334155;">{{ ld.get_status_display }}</span></td>
-            <td style="font-size: 0.85rem;">{% if ld.assigned_telecaller %}{{ ld.assigned_telecaller.get_full_name|default:ld.assigned_telecaller.username }}{% else %}<span style="color: var(--text-muted);">{{ ld.assignment_status|default:"Unassigned" }}</span>{% endif %}</td>
           </tr>
-          {% endfor %}
+          {% endwith %}{% endfor %}
         </tbody>
       </table>
     </div>
     {% if page.has_other_pages %}
     <div style="display: flex; gap: 8px; justify-content: center; padding: 14px 0; align-items: center;">
       {% if page.has_previous %}<a class="btn btn-sm btn-secondary" href="?page={{ page.previous_page_number }}{% if page_query %}&{{ page_query }}{% endif %}">&larr; Previous</a>{% endif %}
-      <span style="font-size: 0.85rem; font-weight: 600; color: var(--tp-text-muted); padding: 0 10px;">Page {{ page.number }} of {{ page.paginator.num_pages }} ({{ page.paginator.count }} leads)</span>
+      <span style="font-size: 0.85rem; font-weight: 600; color: var(--tp-text-muted); padding: 0 10px;">Page {{ page.number }} of {{ page.paginator.num_pages }} ({{ page.paginator.count }} calls)</span>
       {% if page.has_next %}<a class="btn btn-sm btn-secondary" href="?page={{ page.next_page_number }}{% if page_query %}&{{ page_query }}{% endif %}">Next &rarr;</a>{% endif %}
     </div>
     {% endif %}
     {% else %}
     <div style="text-align: center; color: var(--text-muted); padding: 32px 16px;">
-      <p style="margin: 0;">No Google Call leads match these filters.</p>
-      <p style="margin: 4px 0 0; font-size: 0.8rem;">Older leads without a stored number can be filled in with <code>python manage.py telecrm_backfill_google_call_numbers --dry-run</code>.</p>
+      <p style="margin: 0;">No Google Call enquiries match these filters.</p>
+      <p style="margin: 4px 0 0; font-size: 0.8rem;">Enquiries from before this page used the enquiry log can be added with <code>python manage.py backfill_lead_enquiries</code> (dry run by default).</p>
     </div>
     {% endif %}
   </div>

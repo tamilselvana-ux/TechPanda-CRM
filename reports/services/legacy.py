@@ -71,14 +71,20 @@ def resolve_canonical_channel_q(channel_name: str) -> Q:
         return Q(channel__name__icontains='whatsapp') | Q(source__icontains='whatsapp')
     elif 'meta lead' in c or 'lead form' in c or 'facebook' in c:
         return Q(channel__name__icontains='facebook') | Q(channel__name__icontains='meta') | Q(source__icontains='facebook') | Q(source__icontains='meta')
+    elif 'google call' in c:
+        # Before 'google ad': Google Call leads carry the channel "Google Ads".
+        return Q(channel__name__icontains='google call') | Q(source__icontains='google call')
     elif 'google ad' in c:
-        return Q(channel__name__icontains='google ad') | Q(source__icontains='google ad')
+        return (Q(source__icontains='google ad')
+                | (Q(channel__name__icontains='google ad') & ~Q(source__icontains='google call')))
     elif 'google seo' in c or 'seo' in c or 'website' in c:
         return Q(channel__name__icontains='website') | Q(channel__name__icontains='seo') | Q(source__icontains='website') | Q(source__icontains='seo')
     elif 'instagram' in c:
         return Q(channel__name__icontains='instagram') | Q(source__icontains='instagram')
-    elif 'google call' in c or 'call' in c:
-        return Q(channel__name__icontains='google call') | Q(source__icontains='google call') | Q(source__icontains='call')
+    elif 'call' in c:
+        # TeleCRM "Call Logs" is a phone-log import, not a Google Ads call.
+        return (Q(channel__name__icontains='google call') | Q(source__icontains='google call')
+                | (Q(source__icontains='call') & ~Q(source__icontains='call log')))
     elif 'influencer' in c:
         return Q(channel__name__icontains='influencer') | Q(source__icontains='influencer')
     return Q(channel__name__iexact=channel_name) | Q(source__iexact=channel_name)
@@ -91,13 +97,17 @@ def map_lead_to_canonical_channel(channel_name: str, source: str) -> str:
         return 'Meta WhatsApp'
     if 'facebook' in val or 'meta' in val or 'lead form' in val:
         return 'Meta Lead Form'
+    # Google Call before Google Ad: Google Call leads carry the channel "Google Ads".
+    if 'google call' in val:
+        return 'Google Calls'
     if 'google ad' in val:
         return 'Website (Google Ad)'
     if 'seo' in val or 'website' in val:
         return 'Website (Google SEO)'
     if 'instagram' in val:
         return 'Instagram'
-    if 'google call' in val or 'call' in val:
+    # TeleCRM "Call Logs" is a phone-log import, not a Google Ads call.
+    if 'call' in val and 'call log' not in val:
         return 'Google Calls'
     if 'influencer' in val:
         return 'Influencer'
