@@ -798,6 +798,10 @@ class GoogleSheetSyncHistory(models.Model):
     skipped = models.IntegerField(default=0)
     failed = models.IntegerField(default=0)
     assigned_leads = models.IntegerField(default=0)
+    phone_mismatches = models.IntegerField(
+        default=0, db_default=0,
+        help_text="Existing leads whose sheet phone differs from the CRM phone (recorded, not applied)",
+    )
     status = models.CharField(max_length=50, default='Completed')
     error_summary = models.TextField(blank=True, default='')
 

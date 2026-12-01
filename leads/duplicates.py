@@ -31,7 +31,7 @@ def _strip_spreadsheet_number(raw: str) -> str:
     return raw
 
 
-def normalize_phone(phone):
+def normalize_phone(phone, strip_spreadsheet_number=True):
     """
     Normalizes a phone number.
     - Surrogate markers (e.g. 'NoPhone-...') are preserved untouched.
@@ -52,7 +52,10 @@ def normalize_phone(phone):
     # Spreadsheet number cells: Google Sheets returns a phone stored as a number as a float
     # ("8190956764.0", "8.190956764E9"). Without this the ".0" became an 11th digit and
     # "7339123649.0" was stored as the foreign number "+73391236490".
-    raw = _strip_spreadsheet_number(raw)
+    # strip_spreadsheet_number=False reproduces the old value (used only to recognise sheet rows
+    # whose content did not change when this fix shipped).
+    if strip_spreadsheet_number:
+        raw = _strip_spreadsheet_number(raw)
 
     # Convert international dialing prefix '00' to '+'
     if raw.startswith('00'):

@@ -505,6 +505,10 @@ def _intake_lead_impl(
             else:
                 target_10 = number[-10:] if len(number) >= 10 else number
                 match_q = Q(normalized_phone=target_10) | Q(phone=number) | Q(phone__endswith=target_10) | Q(alternate_phone__endswith=target_10)
+                if len(target_10) == 10 and target_10[0] in '6789':
+                    # Leads saved from a spreadsheet number cell before the ".0" fix: "+<10 digits>0".
+                    broken = f"+{target_10}0"
+                    match_q |= Q(phone=broken) | Q(normalized_phone=broken)
 
         existing_lead = None
         if match_q:
