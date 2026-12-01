@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -11,6 +13,7 @@ from django.db import transaction
 from django.utils import timezone
 from telecrm_sync.client import TeleCRMAuthError, TeleCRMClient, TeleCRMError
 from telecrm_sync.mapper import (
+    get_or_create_inactive_telecrm_user,
     ingest_lead_actions,
     ingest_or_merge_lead,
     ms_to_datetime,
@@ -72,10 +75,14 @@ class Command(BaseCommand):
         window_minutes_override: Optional[int] = options["window_minutes"]
         max_pages: int = max(1, options.get("max_pages") or 5)
 
-        # 0. Never run telecrm_sync while telecrm_import holds the DB lock
-        if SyncLock.is_held(holder="import") or TeleCRMSyncRun.objects.filter(kind="import", status="RUNNING").exists():
+        # 0. Never run telecrm_sync while telecrm_import or telecrm_remap_actions holds the DB lock
+        if (
+            SyncLock.is_held(holder="import")
+            or SyncLock.is_held(holder="remap")
+            or TeleCRMSyncRun.objects.filter(kind="import", status="RUNNING").exists()
+        ):
             self.stdout.write(
-                "Notice: telecrm_import holds SyncLock / is currently running. Exiting cleanly without running sync."
+                "Notice: telecrm_import/telecrm_remap_actions holds SyncLock / is currently running. Exiting cleanly without running sync."
             )
             return
 
@@ -201,7 +208,14 @@ class Command(BaseCommand):
                     continue
                 crm_u = None
                 if email:
-                    crm_u = User.objects.filter(email__iexact=email).first()
+                    role_hint = str(m.get("roleName") or m.get("role") or "")
+                    team_name = str(m.get("teamName") or m.get("managerName") or "")
+                    crm_u = get_or_create_inactive_telecrm_user(
+                        email=email,
+                        name=name,
+                        role_hint=role_hint,
+                        team_name=team_name,
+                    )
                 TeleCRMUser.objects.update_or_create(
                     uid=uid or email,
                     defaults={"email": email, "name": name, "crm_user": crm_u}

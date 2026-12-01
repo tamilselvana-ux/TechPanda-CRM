@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from django.db import models
 from django.conf import settings
 from django.utils import timezone
@@ -76,6 +78,14 @@ class CallHistory(models.Model):
     )
     recording_url = models.CharField(max_length=500, blank=True, default='')
     telecrm_recording_path = models.CharField(max_length=500, blank=True, default='', help_text="Original TeleCRM callRecording filePath backup (no local audio)")
+    telecrm_action_id = models.CharField(
+        max_length=64,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Unique TeleCRM action ID for idempotent import/remap deduplication"
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from datetime import datetime, timedelta, timezone as dt_timezone
 from unittest.mock import MagicMock, patch
 from django.conf import settings
@@ -960,6 +962,241 @@ class TeleCRMSyncCommandTests(TestCase):
         self.assertTrue(l2.phone_invalid)
         self.assertIsNone(l1.normalized_phone)
         self.assertIsNone(l2.normalized_phone)
+
+    def test_ingest_lead_actions_maps_preexisting_unmapped_actions_and_unknown_caller_fallback(self):
+        lead = Lead.objects.create(name="Action Lead", phone="9876543288")
+        tc_lead = TeleCRMLead.objects.create(telecrm_id="tc_act_lead_1", phone="9876543288", crm_lead=lead)
+
+        raw_call = {
+            "id": "act_pre_call_1",
+            "type": "OUTGOING_CALL",
+            "creationTimestamp": 1700000000000,
+            "duration": 42,
+            "feedback": "CONNECTED",
+            "employeeid": "unknown_emp_uid_999",
+        }
+        # Pre-create TeleCRMAction as Step 2 does (mapped_ok=False)
+        pre = TeleCRMAction.objects.create(
+            telecrm_id="act_pre_call_1",
+            lead=tc_lead,
+            type="OUTGOING_CALL",
+            occurred_at=timezone.now(),
+            employee_uid="unknown_emp_uid_999",
+            raw=raw_call,
+            mapped_ok=False,
+        )
+
+        mapped = ingest_lead_actions(lead, tc_lead, [raw_call])
+        self.assertEqual(mapped, 1)
+        pre.refresh_from_db()
+        self.assertTrue(pre.mapped_ok)
+        ch = CallHistory.objects.get(telecrm_action_id="act_pre_call_1")
+        self.assertEqual(ch.caller.username, "telecrm_system")
+        self.assertIn("unknown_emp_uid_999", ch.notes)
+
+    def test_telecrm_remap_actions_dry_run_apply_and_idempotent_rerun(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from followups.models import FollowUp
+        from activities.models import Activity
+        from chat.models import Message
+
+        lead = Lead.objects.create(name="Remap Lead", phone="9876543277")
+        tc_lead = TeleCRMLead.objects.create(telecrm_id="tc_remap_lead_1", phone="9876543277", crm_lead=lead)
+        tcu = TeleCRMUser.objects.create(uid="uid_unlinked_1", email="newstaff@itechpanda.com", name="New Staff", crm_user=None)
+        TeleCRMUser.objects.create(uid="uid_vendor_1", email="murad.ali@telecrm.in", name="Murad", crm_user=None)
+
+        now_ms = int(timezone.now().timestamp() * 1000)
+        TeleCRMAction.objects.create(
+            telecrm_id="remap_call_1", lead=tc_lead, type="OUTGOING_CALL", occurred_at=timezone.now(),
+            employee_uid="uid_unlinked_1", mapped_ok=False,
+            raw={"id": "remap_call_1", "type": "OUTGOING_CALL", "creationTimestamp": now_ms, "duration": 75, "feedback": "CONNECTED", "employeeid": "uid_unlinked_1"},
+        )
+        TeleCRMAction.objects.create(
+            telecrm_id="remap_task_1", lead=tc_lead, type="TASK_CREATION_ACTION", occurred_at=timezone.now(),
+            employee_uid="uid_unlinked_1", mapped_ok=False,
+            raw={"id": "remap_task_1", "type": "TASK_CREATION_ACTION", "creationTimestamp": now_ms, "taskDeadlineTime": now_ms + 86400000, "taskName": "Follow up", "taskType": "SINGLE_LEAD_CALL_FOLLOWUP", "taskStatus": "1_ACTIVE", "taskAssignee": "uid_unlinked_1"},
+        )
+        TeleCRMAction.objects.create(
+            telecrm_id="remap_note_1", lead=tc_lead, type="USER_NOTE", occurred_at=timezone.now(),
+            employee_uid="uid_vendor_1", mapped_ok=False,
+            raw={"id": "remap_note_1", "type": "USER_NOTE", "creationTimestamp": now_ms, "text": "Spoke to student", "employeeid": "uid_vendor_1"},
+        )
+        TeleCRMAction.objects.create(
+            telecrm_id="remap_wa_1", lead=tc_lead, type="INCOMING_WHATSAPP_MSG", occurred_at=timezone.now(),
+            employee_uid="__telecrm", mapped_ok=False,
+            raw={"id": "remap_wa_1", "type": "INCOMING_WHATSAPP_MSG", "creationTimestamp": now_ms, "messageText": "Hi"},
+        )
+        TeleCRMAction.objects.create(
+            telecrm_id="remap_st_1", lead=tc_lead, type="STATUS_CHANGE", occurred_at=timezone.now(),
+            employee_uid="uid_unlinked_1", mapped_ok=False,
+            raw={"id": "remap_st_1", "type": "STATUS_CHANGE", "creationTimestamp": now_ms, "fromStatusid": "1", "toStatusid": "3"},
+        )
+
+        # 1. Dry run creates 0 rows
+        out_dry = StringIO()
+        call_command("telecrm_remap_actions", "--types", "calls,tasks,notes,whatsapp,status", "--batch", "5000", "--dry-run", stdout=out_dry)
+        self.assertEqual(CallHistory.objects.filter(telecrm_action_id="remap_call_1").count(), 0)
+        self.assertIn("would_create=1", out_dry.getvalue())
+
+        # 2. Real run creates all 5 and links inactive user + TeleCRM System
+        out_real = StringIO()
+        call_command("telecrm_remap_actions", "--types", "calls,tasks,notes,whatsapp,status", "--batch", "5000", stdout=out_real)
+        tcu.refresh_from_db()
+        self.assertIsNotNone(tcu.crm_user)
+        self.assertFalse(tcu.crm_user.is_active)
+        self.assertEqual(CallHistory.objects.filter(telecrm_action_id="remap_call_1").count(), 1)
+        self.assertEqual(FollowUp.objects.filter(lead=lead).count(), 1)
+        self.assertEqual(Activity.objects.filter(object_id=str(lead.id), action="TeleCRM Note").count(), 1)
+        self.assertEqual(Message.objects.filter(whatsapp_message_id="telecrm_remap_wa_1").count(), 1)
+        self.assertEqual(LeadStatusHistory.objects.filter(lead=lead).count(), 1)
+
+        # 3. Re-run is 100% idempotent (0 duplicates)
+        out_rerun = StringIO()
+        call_command("telecrm_remap_actions", "--types", "calls,tasks,notes,whatsapp,status", "--batch", "5000", stdout=out_rerun)
+        self.assertEqual(CallHistory.objects.filter(telecrm_action_id="remap_call_1").count(), 1)
+        self.assertEqual(FollowUp.objects.filter(lead=lead).count(), 1)
+        self.assertEqual(Message.objects.filter(whatsapp_message_id="telecrm_remap_wa_1").count(), 1)
+        self.assertIn("already_mapped=1", out_rerun.getvalue())
+
+    def test_remap_whatsapp_suppresses_side_effects_and_marks_read(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from chat.models import Conversation, Message
+
+        lead = Lead.objects.create(name="WA Lead", phone="9876543266")
+        tc_lead = TeleCRMLead.objects.create(telecrm_id="tc_wa_lead_1", phone="9876543266", crm_lead=lead)
+        old_dt = timezone.now() - timedelta(days=45)
+        old_ms = int(old_dt.timestamp() * 1000)
+
+        TeleCRMAction.objects.create(
+            telecrm_id="wa_in_hist_1",
+            lead=tc_lead,
+            type="INCOMING_WHATSAPP_MSG",
+            occurred_at=old_dt,
+            employee_uid="__telecrm",
+            mapped_ok=False,
+            raw={"id": "wa_in_hist_1", "type": "INCOMING_WHATSAPP_MSG", "creationTimestamp": old_ms, "messageText": "Fee details?"},
+        )
+
+        with patch("requests.post") as mock_req_post, patch("requests.Session.post") as mock_sess_post:
+            out = StringIO()
+            call_command("telecrm_remap_actions", "--types", "whatsapp", "--batch", "5000", stdout=out)
+            mock_req_post.assert_not_called()
+            mock_sess_post.assert_not_called()
+
+        self.assertEqual(Message.objects.filter(sender="agent").count(), 0)
+        msg = Message.objects.get(whatsapp_message_id="telecrm_wa_in_hist_1")
+        self.assertEqual(msg.status, "read")
+        self.assertEqual(int(msg.timestamp.timestamp()), int(old_dt.timestamp()))
+        conv = Conversation.objects.get(phone_number="9876543266")
+        self.assertEqual(conv.unread_count, 0)
+        self.assertEqual(int(conv.last_message_time.timestamp()), int(old_dt.timestamp()))
+        self.assertEqual(Notification.objects.count(), 0)
+
+    def test_remap_tasks_completed_and_older_than_30_days_closed(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from followups.models import FollowUp, FollowUpStatus
+
+        lead = Lead.objects.create(name="Task Lead", phone="9876543255")
+        tc_lead = TeleCRMLead.objects.create(telecrm_id="tc_task_lead_1", phone="9876543255", crm_lead=lead)
+        now = timezone.now()
+        now_ms = int(now.timestamp() * 1000)
+        old_45d_ms = int((now - timedelta(days=45)).timestamp() * 1000)
+        recent_5d_ms = int((now - timedelta(days=5)).timestamp() * 1000)
+        future_2d_ms = int((now + timedelta(days=2)).timestamp() * 1000)
+
+        # 1. Recent task with CALL_FOLLOWUP_COMPLETION_ACTION -> Completed
+        TeleCRMAction.objects.create(
+            telecrm_id="t_act_done", lead=tc_lead, type="TASK_CREATION_ACTION", occurred_at=now, mapped_ok=False,
+            raw={"id": "t_act_done", "type": "TASK_CREATION_ACTION", "taskid": "task_done_1", "taskDeadlineTime": future_2d_ms, "taskName": "Done task", "taskStatus": "1_ACTIVE"},
+        )
+        TeleCRMAction.objects.create(
+            telecrm_id="t_comp_done", lead=tc_lead, type="CALL_FOLLOWUP_COMPLETION_ACTION", occurred_at=now, mapped_ok=False,
+            raw={"id": "t_comp_done", "type": "CALL_FOLLOWUP_COMPLETION_ACTION", "taskid": "task_done_1"},
+        )
+        # 2. Task due > 30 days ago (not explicitly completed) -> Completed (history only)
+        TeleCRMAction.objects.create(
+            telecrm_id="t_act_old", lead=tc_lead, type="TASK_CREATION_ACTION", occurred_at=now, mapped_ok=False,
+            raw={"id": "t_act_old", "type": "TASK_CREATION_ACTION", "taskid": "task_old_1", "taskDeadlineTime": old_45d_ms, "taskName": "Old task", "taskStatus": "1_ACTIVE"},
+        )
+        # 3. Task due 5 days ago (within 30d, uncompleted) -> Overdue
+        TeleCRMAction.objects.create(
+            telecrm_id="t_act_ovd", lead=tc_lead, type="TASK_CREATION_ACTION", occurred_at=now, mapped_ok=False,
+            raw={"id": "t_act_ovd", "type": "TASK_CREATION_ACTION", "taskid": "task_ovd_1", "taskDeadlineTime": recent_5d_ms, "taskName": "Recent overdue", "taskStatus": "1_ACTIVE"},
+        )
+        # 4. Task due in 2 days -> Pending
+        TeleCRMAction.objects.create(
+            telecrm_id="t_act_pend", lead=tc_lead, type="TASK_CREATION_ACTION", occurred_at=now, mapped_ok=False,
+            raw={"id": "t_act_pend", "type": "TASK_CREATION_ACTION", "taskid": "task_pend_1", "taskDeadlineTime": future_2d_ms, "taskName": "Future pending", "taskStatus": "1_ACTIVE"},
+        )
+
+        out = StringIO()
+        call_command("telecrm_remap_actions", "--types", "tasks", "--batch", "5000", stdout=out)
+        self.assertEqual(FollowUp.objects.filter(lead=lead, status=FollowUpStatus.COMPLETED).count(), 2)
+        self.assertEqual(FollowUp.objects.filter(lead=lead, status=FollowUpStatus.OVERDUE).count(), 1)
+        self.assertEqual(FollowUp.objects.filter(lead=lead, status=FollowUpStatus.PENDING).count(), 1)
+        self.assertIn("FollowUp states", out.getvalue())
+
+    def test_remap_preserves_2026_11_24_timestamps_and_leaderboard_counts_call(self):
+        from io import StringIO
+        from zoneinfo import ZoneInfo
+        from django.core.management import call_command
+        from reports.services.metrics import calculate_total_stats, get_period_bounds
+
+        ist = ZoneInfo("Asia/Kolkata")
+        dt_nov24 = datetime(2026, 11, 24, 14, 30, 0, tzinfo=ist)
+        ms_nov24 = int(dt_nov24.timestamp() * 1000)
+
+        admin = User.objects.create_user(
+            username="admin_lb_24", email="admin_lb_24@itechpanda.com", password="pw", role=UserRole.ADMIN
+        )
+        caller = User.objects.create_user(
+            username="caller_lb_24", email="caller_lb_24@itechpanda.com", password="pw", role=UserRole.TELECALLER
+        )
+        TeleCRMUser.objects.create(uid="uid_lb_24", email="caller_lb_24@itechpanda.com", name="Caller 24", crm_user=caller)
+        lead = Lead.objects.create(name="Nov 24 Lead", phone="9876543244")
+        tc_lead = TeleCRMLead.objects.create(telecrm_id="tc_nov24_1", phone="9876543244", crm_lead=lead)
+
+        TeleCRMAction.objects.create(
+            telecrm_id="call_nov24_1",
+            lead=tc_lead,
+            type="OUTGOING_CALL",
+            occurred_at=dt_nov24,
+            employee_uid="uid_lb_24",
+            mapped_ok=False,
+            raw={"id": "call_nov24_1", "type": "OUTGOING_CALL", "creationTimestamp": ms_nov24, "duration": 95, "feedback": "CONNECTED", "employeeid": "uid_lb_24"},
+        )
+
+        out = StringIO()
+        call_command("telecrm_remap_actions", "--types", "calls", "--batch", "5000", stdout=out)
+
+        ch = CallHistory.objects.get(telecrm_action_id="call_nov24_1")
+        self.assertEqual(ch.call_started_at.astimezone(ist).date().isoformat(), "2026-11-24")
+        self.assertEqual(ch.created_at.astimezone(ist).date().isoformat(), "2026-11-24")
+
+        bounds = get_period_bounds(period_type="day", date_str="2026-11-24")
+        stats = calculate_total_stats(admin, bounds["start_dt"], bounds["end_dt"])
+        self.assertGreaterEqual(stats["calls"], 1)
+
+    @patch("telecrm_sync.management.commands.telecrm_sync.TeleCRMClient")
+    def test_sync_skips_while_remap_holds_synclock(self, mock_client_cls):
+        from io import StringIO
+        from django.core.management import call_command
+        from django.test import override_settings
+        from .models import SyncLock
+
+        acquired, _ = SyncLock.acquire(holder="remap", ttl_hours=6)
+        self.assertTrue(acquired)
+        try:
+            out = StringIO()
+            with override_settings(TELECRM_SYNC_ENABLED=True):
+                call_command("telecrm_sync", "--force", stdout=out)
+            self.assertIn("holds SyncLock", out.getvalue())
+            mock_client_cls.assert_not_called()
+        finally:
+            SyncLock.release(holder="remap")
 
 
 class TeleCRMPhase5UITests(TestCase):

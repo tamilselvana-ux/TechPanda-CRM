@@ -15,6 +15,7 @@ from telecrm_sync.mapper import (
     DEFAULT_STATUS_MAP,
     evaluate_status_conflict,
     extract_telecrm_status_timestamp,
+    get_or_create_inactive_telecrm_user,
     ingest_lead_actions,
     ingest_or_merge_lead,
     ms_to_datetime,
@@ -492,7 +493,14 @@ class Command(BaseCommand):
 
                 crm_u = None
                 if email:
-                    crm_u = User.objects.filter(email__iexact=email).first()
+                    role_hint = str(m.get("roleName") or m.get("role") or "")
+                    team_name = str(m.get("teamName") or m.get("managerName") or "")
+                    crm_u = get_or_create_inactive_telecrm_user(
+                        email=email,
+                        name=name,
+                        role_hint=role_hint,
+                        team_name=team_name,
+                    )
 
                 TeleCRMUser.objects.update_or_create(
                     uid=uid,
