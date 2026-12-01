@@ -1247,23 +1247,45 @@ def admin_new_leads(request):
 def admin_retry_pending_assignments(request):
     """
     Retry Assignments. GET ?preview=1 -> JSON counts; POST runs the engine on Pending / Unassigned leads
-    without an owner, not soft-deleted, created in the last ALLOCATION_RETRY_DAYS days; include_older=1
-    (after the page's count confirm) also takes older ones. A plain GET never writes.
+    without an owner, not soft-deleted, created in the last ALLOCATION_RETRY_DAYS days. A plain GET never writes.
+    "Include older": GET ?preview=1&include_older=1 also returns the next batch (newest first, at most
+    RETRY_BATCH_SIZE) with the count per telecaller, simulated read-only. The POST then needs include_older=1
+    AND confirm=1 (the page's "Yes, assign N leads" button); without confirm nothing is written.
     """
-    from .assignment import retry_pending_assignments
+    from .assignment import RETRY_BATCH_SIZE, preview_pending_assignments, retry_pending_assignments
     from .allocation_rules import retry_candidates, retry_days
+    yes = ('1', 'true', 'on', 'yes')
     branch_id = request.GET.get('branch_id') or request.POST.get('branch_id')
     branch = Branch.objects.filter(id=branch_id).first() if branch_id and str(branch_id).isdigit() else None
+    back = request.META.get('HTTP_REFERER') or reverse('admin_leads_list')
     if request.method != 'POST':
         recent = retry_candidates(branch=branch).count()
         older = max(0, retry_candidates(branch=branch, include_older=True).count() - recent)
         if request.GET.get('preview'):
-            return JsonResponse({'success': True, 'recent': recent, 'older': older, 'days': retry_days()})
+            data = {'success': True, 'recent': recent, 'older': older, 'days': retry_days()}
+            if str(request.GET.get('include_older', '')).lower() in yes:
+                plan = preview_pending_assignments(branch=branch, include_older=True, limit=RETRY_BATCH_SIZE)
+                plan.update({'batch_size': RETRY_BATCH_SIZE, 'order': 'newest first',
+                             'remaining_after': max(0, recent + older - plan['batch'])})
+                data['plan'] = plan
+            return JsonResponse(data)
         messages.info(request, f"{recent} pending lead(s) from the last {retry_days()} day(s) can be retried "
                                f"({older} older). Use the Retry Assignments button.")
         return redirect(reverse('admin_leads_list'))
-    include_older = str(request.POST.get('include_older', '')).lower() in ('1', 'true', 'on', 'yes')
-    assigned, remaining = retry_pending_assignments(branch=branch, user=request.user, include_older=include_older)
+    include_older = str(request.POST.get('include_older', '')).lower() in yes
+    if include_older:
+        if str(request.POST.get('confirm', '')).lower() not in yes:
+            messages.warning(request, "Older pending leads were not assigned. Review the preview and click "
+                                      "\"Yes, assign\" to confirm.")
+            return redirect(back)
+        assigned, pending = retry_pending_assignments(branch=branch, user=request.user, include_older=True,
+                                                      limit=RETRY_BATCH_SIZE)
+        left = retry_candidates(branch=branch, include_older=True).count()
+        msg = (f"Processed {assigned + pending} lead(s) (newest first, at most {RETRY_BATCH_SIZE} per click): "
+               f"{assigned} assigned, {pending} still pending. {left} pending lead(s) remain in total.")
+        (messages.success if assigned else messages.warning)(request, msg)
+        return redirect(back)
+    assigned, remaining = retry_pending_assignments(branch=branch, user=request.user)
     if assigned > 0:
 
         messages.success(request, f"Successfully assigned {assigned} pending lead(s). {remaining} lead(s) still pending.")
@@ -1278,7 +1300,7 @@ def admin_retry_pending_assignments(request):
 
             messages.info(request, "No pending leads found to assign.")
 
-    return redirect(request.META.get('HTTP_REFERER') or reverse('admin_leads_list'))
+    return redirect(back)
 
 
 

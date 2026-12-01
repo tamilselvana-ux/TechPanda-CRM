@@ -9,6 +9,89 @@ from activities.utils import log_activity
 logger = logging.getLogger('crm')
 
 
+def select_allocation_group(lead, target_branch, lead_source, exclude_telecaller=None, lock=True):
+    """
+    Read-only rule lookup used by the engine and the Retry preview.
+    Returns (eligible setups, rule label, pending reason). Setups is empty when nothing can take the lead;
+    the reason is then None only for a lead with no branch and no Centralized rule at all.
+
+    Only VALID groups are used, on every path (new lead, untick redistribution, SLA escalation): the
+    configured active rows (pct > 0) must total exactly 100%. Validity is judged on the whole configured
+    group, including the excluded telecaller's row while it is still active; the lead then goes to one of
+    the remaining eligible telecallers. An invalid group is skipped (branch -> Centralized).
+    """
+    from .models import TelecallerLeadSetup
+    from .allocation_rules import CENTRAL_BRANCH_NAME
+
+    def configured(branch_obj):
+        qs = TelecallerLeadSetup.objects.filter(
+            branch=branch_obj, is_active=True, assignment_percentage__gt=0,
+            telecaller__is_active=True, telecaller__role=UserRole.TELECALLER,
+        )
+        return qs.select_for_update() if lock else qs
+
+    levels = []   # (scope name, label, queryset of configured rows)
+    if target_branch is not None:
+        base = configured(target_branch)
+        scope = target_branch.name
+        if lead_source:
+            levels.append((scope, lead_source, base.filter(source=lead_source)))
+        lead_channel = getattr(lead, 'channel', None)
+        if not lead_channel and lead_source:
+            from lead_channels.models import Channel
+            lead_channel = Channel.objects.filter(name__iexact=lead_source, status='Active').first()
+        if lead_channel:
+            levels.append((scope, lead_channel.name, base.filter(channel=lead_channel)))
+        levels.append((scope, 'Branch General', base.filter(source='', channel__isnull=True)))
+    central_branch = Branch.objects.filter(name=CENTRAL_BRANCH_NAME).first()
+    if central_branch and (target_branch is None or central_branch.id != target_branch.id):
+        cbase = configured(central_branch)
+        if lead_source:
+            levels.append((CENTRAL_BRANCH_NAME, lead_source, cbase.filter(source=lead_source)))
+        levels.append((CENTRAL_BRANCH_NAME, 'Centralized General', cbase.filter(source='', channel__isnull=True)))
+
+    branch_problem = central_problem = None
+    for scope, label, qs in levels:
+        rows = list(qs.select_related('telecaller', 'telecaller__branch'))
+        if not rows:
+            continue
+        total = sum(r.assignment_percentage for r in rows)
+        if total != 100:
+            problem = f"telecaller allocation total is {total}% (must equal exactly 100%)"
+        else:
+            candidates = [r for r in rows if r.telecaller.is_on_duty
+                          and (exclude_telecaller is None or r.telecaller_id != exclude_telecaller.pk)]
+            if candidates:
+                return candidates, label, ''
+            problem = "no telecaller on duty"
+        src = f" ({label})" if label not in ('Branch General', 'Centralized General') else ''
+        if scope == CENTRAL_BRANCH_NAME:
+            central_problem = central_problem or f"{CENTRAL_BRANCH_NAME}{src}: {problem}."
+        else:
+            branch_problem = branch_problem or f"Branch '{scope}'{src}: {problem}."
+
+    if central_problem:
+        # The lead fell through to the Centralized pool: name Centralized first, then the skipped branch rule.
+        return [], '', (central_problem + (f" {branch_problem}" if branch_problem else ''))[:255]
+    if target_branch is None:
+        return [], '', None
+    if branch_problem:
+        return [], '', branch_problem[:255]
+    return [], '', f"No active telecallers or allocation configured for branch '{target_branch.name}'."
+
+
+def pick_weighted_setup(setups):
+    """Strict weighted distribution (largest positive allocation gap) over the eligible setups."""
+    next_total = sum(s.current_leads_assigned for s in setups) + 1
+
+    def allocation_score(s):
+        gap = next_total * (s.assignment_percentage / 100.0) - s.current_leads_assigned
+        # Tie breakers: larger gap, higher percentage, lower current count, lower id
+        return (gap, s.assignment_percentage, -s.current_leads_assigned, -s.id)
+
+    return max(setups, key=allocation_score)
+
+
 def assign_new_lead(lead, branch=None, source="Google Sheet", triggered_by=None, exclude_telecaller=None) -> bool:
     """
     Single Centralized Lead Assignment Engine across all sources.
@@ -16,7 +99,7 @@ def assign_new_lead(lead, branch=None, source="Google Sheet", triggered_by=None,
     Rule lookup, first usable group wins:
       branch source rule -> branch channel rule -> branch GENERAL rule (source='')
       -> Centralized source rule -> Centralized general rule -> Pending Assignment.
-    A group is usable when its configured active rows add up to exactly 100% (any rows when
+    A group is usable only when its configured active rows add up to exactly 100% (also when
     exclude_telecaller is given, e.g. SLA escalation / redistribution). Leads only go to telecallers
     who are active and on duty (is_on_duty=False = on leave: skipped, the others share).
     A ticked telecaller is eligible with or without a branch / counselor (one Centralized pool of
@@ -24,7 +107,6 @@ def assign_new_lead(lead, branch=None, source="Google Sheet", triggered_by=None,
     The lead always keeps its own branch; only the telecaller comes from the rule.
     """
     from .models import TelecallerLeadSetup, LeadOwnerType, LeadAssignmentHistory, normalize_lead_source
-    from .allocation_rules import CENTRAL_BRANCH_NAME
 
     target_branch = branch or getattr(lead, 'branch', None)
     lead_source = normalize_lead_source(getattr(lead, 'source', None) or source)
@@ -51,71 +133,13 @@ def assign_new_lead(lead, branch=None, source="Google Sheet", triggered_by=None,
         return False
 
     with transaction.atomic():
-        def configured(branch_obj):
-            return TelecallerLeadSetup.objects.select_for_update().filter(
-                branch=branch_obj, is_active=True, assignment_percentage__gt=0,
-                telecaller__is_active=True, telecaller__role=UserRole.TELECALLER,
-            )
-
-        levels = []   # (label, queryset of configured rows)
-        if target_branch is not None:
-            base = configured(target_branch)
-            if lead_source:
-                levels.append((lead_source, base.filter(source=lead_source)))
-            lead_channel = getattr(lead, 'channel', None)
-            if not lead_channel and lead_source:
-                from lead_channels.models import Channel
-                lead_channel = Channel.objects.filter(name__iexact=lead_source, status='Active').first()
-            if lead_channel:
-                levels.append((lead_channel.name, base.filter(channel=lead_channel)))
-            levels.append(('Branch General', base.filter(source='', channel__isnull=True)))
-        central_branch = Branch.objects.filter(name=CENTRAL_BRANCH_NAME).first()
-        if central_branch and (target_branch is None or central_branch.id != target_branch.id):
-            cbase = configured(central_branch)
-            if lead_source:
-                levels.append((lead_source, cbase.filter(source=lead_source)))
-            levels.append(('Centralized General', cbase.filter(source='', channel__isnull=True)))
-
-        valid_setups, rule_source_name, first_problem = [], '', None
-        for label, qs in levels:
-            rows = list(qs.select_related('telecaller', 'telecaller__branch'))
-            if not rows:
-                continue
-            total = sum(r.assignment_percentage for r in rows)
-            if not exclude_telecaller and total != 100:
-                first_problem = first_problem or (label, f"telecaller allocation total is {total}% (must equal exactly 100%)")
-                continue
-            candidates = [r for r in rows if r.telecaller.is_on_duty
-                          and (exclude_telecaller is None or r.telecaller_id != exclude_telecaller.pk)]
-            if not candidates:
-                first_problem = first_problem or (label, "has no telecaller on duty")
-                continue
-            valid_setups, rule_source_name = candidates, label
-            break
-
+        valid_setups, rule_source_name, reason = select_allocation_group(
+            lead, target_branch, lead_source, exclude_telecaller=exclude_telecaller, lock=True)
         if not valid_setups:
-            if target_branch is None:
+            if reason is None:
                 return _pending("Lead does not have an assigned branch.", "Pending Assignment: Missing branch.")
-            if first_problem:
-                label, problem = first_problem
-                src = f" ({label})" if label not in ('Branch General', 'Centralized General') else ''
-                return _pending(f"Branch '{target_branch.name}'{src} {problem}.")
-            return _pending(f"No active telecallers or allocation configured for branch '{target_branch.name}'.")
-        total_pct = sum(s.assignment_percentage for s in valid_setups)
-
-        # Strict Weighted Distribution Algorithm (Largest Positive Allocation Gap)
-        # Cumulative total assigned to the active allocation group
-        total_assigned = sum(s.current_leads_assigned for s in valid_setups)
-        next_total = total_assigned + 1
-
-        def allocation_score(s):
-            target_count = next_total * (s.assignment_percentage / 100.0)
-            actual_count = s.current_leads_assigned
-            gap = target_count - actual_count
-            # Tie breakers: larger gap, higher percentage, lower current count, lower id
-            return (gap, s.assignment_percentage, -s.current_leads_assigned, -s.id)
-
-        best_setup = max(valid_setups, key=allocation_score)
+            return _pending(reason)
+        best_setup = pick_weighted_setup(valid_setups)
         selected_telecaller = best_setup.telecaller
 
         if not selected_telecaller:
@@ -216,15 +240,18 @@ def assign_lead_automatically(lead, branch=None, source="Import", triggered_by=N
     return assign_new_lead(lead, branch=target_branch, source=source, triggered_by=triggered_by)
 
 
-def retry_pending_assignments(branch=None, user=None, include_older=False, days=None) -> tuple[int, int]:
+RETRY_BATCH_SIZE = 200   # "include older" Retry: at most this many leads per click, newest first
+
+
+def retry_pending_assignments(branch=None, user=None, include_older=False, days=None, limit=None) -> tuple[int, int]:
     """
     Retries assignment for Pending / Unassigned leads that have no owner and are not soft-deleted.
     Only leads created in the last ALLOCATION_RETRY_DAYS (default 3) days unless include_older=True.
+    limit: process at most this many leads, newest first (the "include older" button uses RETRY_BATCH_SIZE);
+    without a limit every candidate is processed oldest id first.
     Returns: (newly_assigned_count, still_pending_count)
     """
-    from .allocation_rules import retry_candidates
-
-    pending_qs = retry_candidates(branch=branch, include_older=include_older, days=days).order_by('id')
+    pending_qs = retry_batch_qs(branch=branch, include_older=include_older, days=days, limit=limit)
 
     assigned_count = 0
     still_pending_count = 0
@@ -238,6 +265,45 @@ def retry_pending_assignments(branch=None, user=None, include_older=False, days=
             still_pending_count += 1
 
     return assigned_count, still_pending_count
+
+
+def retry_batch_qs(branch=None, include_older=False, days=None, limit=None):
+    """The leads one Retry click processes: all candidates by id, or the newest `limit` when limited."""
+    from .allocation_rules import retry_candidates
+    qs = retry_candidates(branch=branch, include_older=include_older, days=days)
+    if limit:
+        return qs.select_related('branch').order_by('-created_at', '-id')[:limit]
+    return qs.select_related('branch').order_by('id')
+
+
+def preview_pending_assignments(branch=None, include_older=False, days=None, limit=None) -> dict:
+    """
+    Read-only simulation of retry_pending_assignments for the same batch: who would get how many leads.
+    Uses the engine's own rule lookup and weighted choice on in-memory counters; nothing is written.
+    """
+    from .models import normalize_lead_source
+
+    counters = {}       # setup id -> simulated current_leads_assigned
+    per_tc = {}         # telecaller id -> {'name', 'username', 'count'}
+    pending = 0
+    leads = list(retry_batch_qs(branch=branch, include_older=include_older, days=days, limit=limit))
+    for lead in leads:
+        target_b = lead.branch or branch
+        source = normalize_lead_source(lead.source or "Retry Assignment")
+        setups, _label, _reason = select_allocation_group(lead, target_b, source, lock=False)
+        if not setups:
+            pending += 1
+            continue
+        for s in setups:
+            s.current_leads_assigned = counters.get(s.pk, s.current_leads_assigned)
+        best = pick_weighted_setup(setups)
+        counters[best.pk] = best.current_leads_assigned + 1
+        tc = best.telecaller
+        row = per_tc.setdefault(tc.pk, {'name': tc.get_full_name() or tc.username,
+                                        'username': tc.username, 'count': 0})
+        row['count'] += 1
+    rows = sorted(per_tc.values(), key=lambda r: (-r['count'], r['username']))
+    return {'batch': len(leads), 'assignable': len(leads) - pending, 'pending': pending, 'per_telecaller': rows}
 
 
 def apply_branch_lead_distribution(branch, user=None, source=None) -> tuple[int, int, str]:

@@ -164,7 +164,9 @@ class RetryTests(AllocBase):
         self.assertEqual(self.client.get(url, {'preview': 1}).json(), {'success': True, 'recent': 0, 'older': 1, 'days': 3})
         self.client.get(url)                                        # a GET never writes
         self.assertIsNone(Lead.objects.get(pk=old.pk).assigned_telecaller)
-        self.client.post(url, {'include_older': '1'})
+        self.client.post(url, {'include_older': '1'})                # no second confirm -> nothing
+        self.assertIsNone(Lead.objects.get(pk=old.pk).assigned_telecaller)
+        self.client.post(url, {'include_older': '1', 'confirm': '1'})
         self.assertEqual(Lead.objects.get(pk=old.pk).assigned_telecaller, self.tcs[0])
 
 
