@@ -166,7 +166,9 @@ def push_to_crm(fb_lead):
             product=product_for(fb_lead),
             note=note,
             provider_event_id=fb_lead.leadgen_id,
-            incoming_timestamp=getattr(fb_lead, 'created_time', None),
+            # When the person submitted the form (Meta's created_time is stored as
+            # created_on_facebook); the 10-day duplicate rule compares against this, not push time.
+            incoming_timestamp=fb_lead.created_on_facebook,
             data_payload=payload,
             facebook_lead=fb_lead,
             enquiry_occurred_at=fb_lead.created_on_facebook or fb_lead.received_at,
