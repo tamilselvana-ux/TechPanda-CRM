@@ -213,6 +213,9 @@
  <a href="{% url 'admin_channels_list' %}" class="nav-item {% if request.resolver_match.url_name in 'admin_channels_list admin_channel_create admin_channel_edit admin_channel_delete' %}active{% endif %}">
  <span class="nav-text">Channels</span>
  </a>
+ <a href="{% url 'google_call_numbers' %}" class="nav-item {% if request.resolver_match.url_name in 'google_call_numbers google_call_number_edit' %}active{% endif %}">
+ <span class="nav-text">Google Call Numbers</span>
+ </a>
  <a href="{% url 'admin_products_list' %}" class="nav-item {% if request.resolver_match.url_name in 'admin_products_list admin_product_edit' %}active{% endif %}">
  <span class="nav-text">Courses & Programs</span>
  </a>

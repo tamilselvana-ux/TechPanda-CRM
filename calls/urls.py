@@ -1,8 +1,13 @@
 from django.urls import path
 from . import views
 from . import api_views
+from . import views_google_numbers
 
 urlpatterns = [
+    # Master Setup -> Google Call Numbers (admin only)
+    path('admin/google-call-numbers/', views_google_numbers.google_call_numbers, name='google_call_numbers'),
+    path('admin/google-call-numbers/<int:pk>/edit/', views_google_numbers.google_call_number_edit, name='google_call_number_edit'),
+    path('admin/google-call-numbers/<int:pk>/toggle/', views_google_numbers.google_call_number_toggle, name='google_call_number_toggle'),
     # Global atomic call completion & lock endpoints (Section 48, 49)
     path('calls/start/', views.start_call_record, name='start_call_record'),
     path('calls/lock-check/', views.check_call_lock, name='check_call_lock'),

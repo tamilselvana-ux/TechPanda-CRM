@@ -4,7 +4,8 @@ from __future__ import annotations
 Google Call Leads page: ONE ROW PER CALL (no grouping, no lead IDs), caller name opens the Lead 360 drawer,
 KPIs match the DB, branch pills add up to All, date chips, Google-number dropdown, CSV export (same columns,
 no lead ID), permissions unchanged, flat query count, name clean-up, call details from CallEvent
-(call type / duration / answered by / recording).
+(call type / duration / answered by / recording). Only calls on an ACTIVE GoogleCallNumber are listed and
+the branch comes from the number (no "No branch" pill).
 """
 
 import csv
@@ -19,7 +20,7 @@ from django.utils import timezone
 
 from accounts.models import User, UserRole
 from branches.models import Branch
-from calls.models import CallDevice, CallEvent
+from calls.models import CallDevice, CallEvent, GoogleCallNumber
 from leads.models import Lead
 from leads.models_enquiry import EnquirySource, LeadEnquiry
 from leads.views_google_call import clean_caller_name
@@ -34,6 +35,10 @@ class GoogleCallPageBase(TestCase):
         self.admin = User.objects.create_user(username='gcp_admin', password='x', role=UserRole.ADMIN)
         self.now = timezone.now()
         self.n = 0
+        GoogleCallNumber.objects.all().delete()                                     # seeded by migration 0019
+        self.num_tn1 = GoogleCallNumber.objects.create(number='9884678282', branch=self.tn, label='TN primary')
+        self.num_tn2 = GoogleCallNumber.objects.create(number='8925875467', branch=self.tn)
+        self.num_vel = GoogleCallNumber.objects.create(number='9884678383', branch=self.vel)
 
     def lead(self, name='Caller', branch=None, **kw):
         self.n += 1
@@ -61,13 +66,22 @@ class KpiPillsGroupingTests(GoogleCallPageBase):
         self.call(a, self.now, '+91 98846 78282', self.tn, new=True)
         self.call(a, self.now - datetime.timedelta(hours=2), '+91 98846 78282', self.tn)
         self.call(a, self.now - datetime.timedelta(days=3), '+91 89258 75467', self.tn)
-        self.call(b, self.now - datetime.timedelta(days=1), branch=self.vel, new=True)     # Velachery by name
-        self.call(c, self.now - datetime.timedelta(days=40), new=True)                     # no branch
-        self.a, self.b, self.c = a, b, c
+        self.call(b, self.now - datetime.timedelta(days=1), '+91 98846 78383', self.vel, new=True)
+        self.call(c, self.now - datetime.timedelta(days=40), '9884678383', new=True)       # 10-digit form, no branch
+        # Not Google calls: no number, a number not in the list, an inactive number.
+        x = self.lead('Not Google')
+        self.call(x, self.now, '', self.tn, new=True)
+        self.call(x, self.now, '+91 99999 00000', self.tn)
+        GoogleCallNumber.objects.create(number='9000011111', branch=self.vel, is_active=False)
+        self.call(x, self.now, '+91 90000 11111', self.vel)
+        self.a, self.b, self.c, self.x = a, b, c, x
+
+    def google_qs(self):
+        return LeadEnquiry.objects.filter(source=EnquirySource.GOOGLE_CALL).exclude(lead=self.x)
 
     def test_kpis_match_db(self):
         resp = self.get()
-        qs = LeadEnquiry.objects.filter(source=EnquirySource.GOOGLE_CALL)
+        qs = self.google_qs()
         k = resp.context['kpi']
         self.assertEqual(k['total'], qs.count())
         self.assertEqual(k['unique'], qs.values('lead').distinct().count())
@@ -78,12 +92,16 @@ class KpiPillsGroupingTests(GoogleCallPageBase):
         self.assertContains(resp, 'data-testid="kpi-new-repeat">3 <small>new</small> &middot; 2 <small>repeat</small>')
 
     def test_pills_add_up_to_all_and_hide_empty(self):
-        ctx = self.get().context
-        self.assertEqual(sum(p['count'] for p in ctx['pills']) + ctx['no_branch_card']['count'], ctx['total'])
+        resp = self.get()
+        ctx = resp.context
+        self.assertEqual(sum(p['count'] for p in ctx['pills']), ctx['total'])
         keys = [p['key'] for p in ctx['pills']]
-        self.assertEqual(keys, ['t_nagar', 'velachery'])                          # empty branches hidden
+        self.assertEqual(keys, [str(self.tn.pk), str(self.vel.pk)])              # branches of the numbers
         self.assertTrue(all(p['count'] for p in ctx['pills']))
-        resp = self.get(gbranch='t_nagar')
+        self.assertNotIn('no_branch_card', ctx)
+        self.assertNotContains(resp, 'No branch')
+        self.assertNotContains(resp, 'data-testid="pill-none"')
+        resp = self.get(gbranch=str(self.tn.pk))
         self.assertEqual(resp.context['kpi']['total'], 3)                           # KPIs follow the branch
         self.assertEqual(resp.context['total'], 5)                                  # pills do not
 
@@ -99,6 +117,19 @@ class KpiPillsGroupingTests(GoogleCallPageBase):
         self.assertNotContains(resp, 'All calls')
         self.assertNotIn('view_mode', resp.context)
         self.assertEqual(self.get(view='caller').context['page'].paginator.count, 5)   # old param ignored
+
+    def test_only_active_numbers_and_branch_from_number(self):
+        resp = self.get()
+        self.assertNotIn(self.x.pk, [e.lead_id for e in resp.context['page'].object_list])
+        branches = {e.lead_id: e.number_branch for e in resp.context['page'].object_list}
+        self.assertEqual(branches[self.c.pk], 'Velachery')                         # enquiry had no branch
+        moved = self.lead('Moved')
+        self.call(moved, self.now, '+91 98846 78282', self.vel)                      # enquiry says Velachery...
+        rows = {e.lead_id: e.number_branch for e in self.get().context['page'].object_list}
+        self.assertEqual(rows[moved.pk], 'T. Nagar')                               # ...the number says T. Nagar
+        self.num_tn2.is_active = False
+        self.num_tn2.save()
+        self.assertEqual(self.get().context['kpi']['total'], 5)                    # 89258 call now hidden
 
     def test_no_lead_column_or_ids(self):
         html = self.get().content.decode()
@@ -121,7 +152,7 @@ class KpiPillsGroupingTests(GoogleCallPageBase):
 
     def test_date_chips(self):
         self.assertEqual(self.get(range='today').context['kpi']['total'],
-                         LeadEnquiry.objects.filter(occurred_at__gte=timezone.make_aware(
+                         self.google_qs().filter(occurred_at__gte=timezone.make_aware(
                              datetime.datetime.combine(timezone.localdate(), datetime.time.min))).count())
         self.assertEqual(self.get(range='7d').context['kpi']['total'], 4)
         self.assertEqual(self.get(range='30d').context['kpi']['total'], 4)
@@ -134,12 +165,12 @@ class KpiPillsGroupingTests(GoogleCallPageBase):
         self.assertContains(empty, 'No calls for this filter')
 
     def test_number_dropdown(self):
-        resp = self.get(gbranch='t_nagar')
+        resp = self.get(gbranch=str(self.tn.pk))
         self.assertContains(resp, 'data-testid="gc-number-select"')
         self.assertContains(resp, '+91 98846 78282 &middot; 2 calls')
         self.assertContains(resp, '+91 89258 75467 &middot; 1 call<')
         resp = self.get(number='9884678282')
-        self.assertEqual((resp.context['gbranch'], resp.context['kpi']['total']), ('t_nagar', 2))
+        self.assertEqual((resp.context['gbranch'], resp.context['kpi']['total']), (str(self.tn.pk), 2))
         self.assertNotContains(self.get(), 'data-testid="gc-number-select"')       # only with a branch
 
     def test_new_repeat_and_status_filters(self):
@@ -149,7 +180,7 @@ class KpiPillsGroupingTests(GoogleCallPageBase):
         self.assertEqual(self.get(q=self.a.phone).context['kpi']['total'], 3)
 
     def test_csv_export_follows_filters(self):
-        resp = self.get(gbranch='t_nagar', export='csv')
+        resp = self.get(gbranch=str(self.tn.pk), export='csv')
         self.assertEqual(resp['Content-Type'], 'text/csv; charset=utf-8')
         rows = list(csv.reader(io.StringIO(resp.content.decode('utf-8-sig'))))
         self.assertEqual(rows[0], ['Call time', 'Caller', 'Phone', 'Branch', 'Google number', 'Call type', 'Duration',
@@ -157,6 +188,7 @@ class KpiPillsGroupingTests(GoogleCallPageBase):
         self.assertEqual(len(rows) - 1, 3)                                          # one row per call
         self.assertTrue(all(r[4] in ('+91 98846 78282', '+91 89258 75467') for r in rows[1:]))
         self.assertNotIn('Lead ID', rows[0])
+        self.assertEqual({r[3] for r in rows[1:]}, {'T. Nagar'})                   # branch from the number
         self.assertFalse(any(str(self.a.pk) == c for r in rows[1:] for c in r))
 
     def test_soft_deleted_lead_calls_hidden(self):
@@ -190,7 +222,7 @@ class CallDetailTests(GoogleCallPageBase):
         pid = f"gcall_{device.id}_+91{ld.phone}_{started.isoformat()}"
         self.call(ld, self.now, '+91 98846 78282', self.tn, new=True, pid=pid)
         missed = self.lead('Ezhil', self.tn)
-        CallEvent.objects.create(device=device, telecaller=recv, lead=missed, phone=missed.phone,
+        CallEvent.objects.create(device=device, telecaller=recv, lead=missed, phone=missed.phone, duration_sec=25,
                                  raw_number=missed.phone, call_type='missed', started_at=self.now - datetime.timedelta(minutes=3))
         self.call(missed, self.now - datetime.timedelta(minutes=2), '+91 98846 78282', self.tn)   # backfilled: nearest
         from drive.models import CallRecording
@@ -201,7 +233,10 @@ class CallDetailTests(GoogleCallPageBase):
         self.assertEqual((d['call_type'], d['duration'], d['answered_by'], d['recording_id']),
                          ('Incoming', '2:12', 'Arshiya A', rec.pk))
         m = rows[missed.pk]                                                         # backfilled: nearest CallEvent
-        self.assertEqual((m['call_type'], m['duration'], m['answered_by'], m['rang_on']), ('Missed', '-', '-', 'Arshiya A'))
+        # Android stores the RING time on a missed call: never shown as talk time.
+        self.assertEqual((m['call_type'], m['duration'], m['answered_by'], m['rang_on'], m['ring_seconds']),
+                         ('Missed', '-', '-', 'Arshiya A', 25))
+        self.assertContains(resp, '(rang 25s)')
         self.assertContains(resp, reverse('drive_stream_recording', args=[rec.pk]))
         self.assertContains(resp, 'gc-badge incoming">Incoming<')
         self.assertContains(resp, 'gc-badge missed"')

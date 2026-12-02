@@ -286,8 +286,10 @@ def _google_ads_channel():
 
 def ingest_calls(device, calls):
     """Google Ads number calls from the phone's call log. Returns a summary dict for the app."""
-    result = {"created": 0, "duplicates": 0, "new_leads": 0, "skipped_cutoff": 0, "errors": []}
+    result = {"created": 0, "duplicates": 0, "new_leads": 0, "skipped_cutoff": 0, "not_google": 0, "errors": []}
     on_missed = conf.get("ON_MISSED_CALL")
+    from .google_numbers import phones_mapped, resolve_google_number
+    use_number_table = phones_mapped()   # until a phone is assigned: old receiver-branch behaviour
     on_missed = import_string(on_missed) if on_missed else None
     receiver = device.user
     author = display_name(receiver)
@@ -318,6 +320,20 @@ def ingest_calls(device, calls):
             result["duplicates"] += 1
             continue
 
+        # Which Google number did this ring on? Device + SIM -> GoogleCallNumber -> branch (never the
+        # receiver's branch). Unresolved -> a normal call: keep the CallEvent, no Google enquiry.
+        gnum = resolve_google_number(device, data.get("sim_account_id")) if use_number_table else None
+        if use_number_table and gnum is None:
+            try:
+                with transaction.atomic():
+                    CallEvent.objects.create(
+                        device=device, telecaller=receiver, needs_callback=False,
+                        lead=Lead.objects.filter(normalized_phone=data["phone"]).first(), **data)
+                result["not_google"] += 1
+            except IntegrityError:
+                result["duplicates"] += 1
+            continue
+
         try:
             with transaction.atomic():
                 event = CallEvent(device=device, telecaller=receiver, **data)
@@ -327,14 +343,18 @@ def ingest_calls(device, calls):
                 from leads.constants import get_google_call_numbers_for_branch
                 call_event_id = f"gcall_{device.id}_{data['raw_number']}_{data['started_at'].isoformat() if hasattr(data['started_at'], 'isoformat') else data['started_at']}"
                 note_text = _call_note(event, author)
-                g_call_num = get_google_call_numbers_for_branch(receiver.branch, sim_account_id=data.get('sim_account_id'))
+                if gnum is not None:
+                    g_call_num, call_branch = gnum.formatted, gnum.branch
+                else:   # no phone assigned to any Google number yet: old hard-coded fallback
+                    g_call_num = get_google_call_numbers_for_branch(receiver.branch, sim_account_id=data.get('sim_account_id'))
+                    call_branch = receiver.branch
 
                 intake_res = intake_lead(
                     phone=data["phone"],
                     source=source,
                     channel_name="Google Ads",
                     name=(data["contact_name"] or data["phone"])[:150],
-                    branch=receiver.branch,
+                    branch=call_branch,
                     note=note_text,
                     activity_user=receiver,
                     provider_event_id=call_event_id,
@@ -355,6 +375,7 @@ def ingest_calls(device, calls):
                         "sim_account_id": data.get("sim_account_id"),
                         "device_id": device.id,
                         "receiver_id": receiver.pk,
+                        "google_number_id": gnum.pk if gnum is not None else None,
                     },
                 )
                 lead = intake_res.lead
