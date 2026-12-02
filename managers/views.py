@@ -56,7 +56,7 @@ def admin_managers_list(request):
             filter=Q(branch_access__branch__users__role=UserRole.TELECALLER),
             distinct=True
         ),
-        lead_count=Count('manager_leads', distinct=True)
+        lead_count=Count('manager_leads', filter=Q(manager_leads__is_deleted=False), distinct=True)
     ).order_by('-date_joined').distinct()
 
     total_count = managers_qs.count()
@@ -387,7 +387,7 @@ def manager_dashboard(request):
 
     # Telecaller performance table
     telecaller_perf = telecallers.annotate(
-        lead_count=Count('telecaller_leads', distinct=True),
+        lead_count=Count('telecaller_leads', filter=Q(telecaller_leads__is_deleted=False), distinct=True),
         call_count=Count('telecaller_calls', distinct=True),
         followup_count=Count('telecaller_followups', distinct=True),
         completed_calls=Count('telecaller_calls', filter=Q(telecaller_calls__call_status='Completed'), distinct=True)

@@ -205,7 +205,7 @@ def branch_sales_head(branch):
         return None
     return (
         User.objects.filter(role=UserRole.SALES_HEAD, branch_access__branch=branch, is_active=True)
-        .annotate(cnt=Count('manager_leads')).order_by('cnt', 'id').first()
+        .annotate(cnt=Count('manager_leads', filter=Q(manager_leads__is_deleted=False))).order_by('cnt', 'id').first()
     )
 
 
@@ -1003,6 +1003,13 @@ def _intake_lead_impl(
         if branch is None and google_number_branch is not None:
             branch = google_number_branch
             new_branch_source = 'google_number'
+
+        if norm_phone_val:
+            # Reached only when NO visible lead matched (every match above uses Lead.objects, which hides
+            # soft-deleted leads, incl. the '.0' / '+...0' variants; a match returned earlier). A soft-deleted
+            # lead (e.g. a removed sheet duplicate) must then not block the new lead through the unique
+            # normalized_phone; it keeps its phone, so a restore recomputes it.
+            Lead.all_objects.filter(normalized_phone=norm_phone_val, is_deleted=True).update(normalized_phone=None)
 
         try:
             with transaction.atomic():

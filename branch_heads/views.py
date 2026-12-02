@@ -76,7 +76,7 @@ def _list_queryset(branch_ids, search_query, status_filter, branch_filter):
         telecaller_count=Count(
             'branch__users', filter=Q(branch__users__role=UserRole.TELECALLER), distinct=True
         ),
-        lead_count=Count('branch_head_leads', distinct=True),
+        lead_count=Count('branch_head_leads', filter=Q(branch_head_leads__is_deleted=False), distinct=True),
     ).order_by('-date_joined')
     return qs
 
@@ -424,21 +424,21 @@ def branch_head_dashboard(request):
     counselor_rnr_q = Q(counselor_leads__calls__call_outcome__in=['RNR', 'No Answer', 'Busy']) | Q(counselor_leads__calls__call_status__in=['No Answer', 'Busy', 'Missed', 'Failed'])
     counselors = User.objects.filter(role=UserRole.COUNSELOR, branch_id=branch_id)
     counselor_perf = counselors.annotate(
-        lead_count=Count('counselor_leads', distinct=True),
-        attended_count=Count('counselor_leads', filter=Q(counselor_leads__calls__isnull=False) | ~Q(counselor_leads__status=LeadStatus.NEW), distinct=True),
-        visits_count=Count('counselor_leads', filter=Q(counselor_leads__status__in=[LeadStatus.VISIT_SCHEDULED, LeadStatus.VISITED]), distinct=True),
-        joined_count=Count('counselor_leads', filter=Q(counselor_leads__status__in=[LeadStatus.JOINED, LeadStatus.ENROLLED]), distinct=True),
-        rnr_count=Count('counselor_leads', filter=counselor_rnr_q, distinct=True),
+        lead_count=Count('counselor_leads', filter=Q(counselor_leads__is_deleted=False), distinct=True),
+        attended_count=Count('counselor_leads', filter=(Q(counselor_leads__calls__isnull=False) | ~Q(counselor_leads__status=LeadStatus.NEW)) & Q(counselor_leads__is_deleted=False), distinct=True),
+        visits_count=Count('counselor_leads', filter=(Q(counselor_leads__status__in=[LeadStatus.VISIT_SCHEDULED, LeadStatus.VISITED])) & Q(counselor_leads__is_deleted=False), distinct=True),
+        joined_count=Count('counselor_leads', filter=(Q(counselor_leads__status__in=[LeadStatus.JOINED, LeadStatus.ENROLLED])) & Q(counselor_leads__is_deleted=False), distinct=True),
+        rnr_count=Count('counselor_leads', filter=(counselor_rnr_q) & Q(counselor_leads__is_deleted=False), distinct=True),
     ).order_by('-lead_count')
 
     # Telecaller Performance Breakdown
     tc_rnr_q = Q(telecaller_calls__call_outcome__in=['RNR', 'No Answer', 'Busy']) | Q(telecaller_calls__call_status__in=['No Answer', 'Busy', 'Missed', 'Failed'])
     telecallers = User.objects.filter(role=UserRole.TELECALLER, branch_id=branch_id).select_related('counselor')
     telecaller_perf = telecallers.annotate(
-        lead_count=Count('telecaller_leads', distinct=True),
+        lead_count=Count('telecaller_leads', filter=Q(telecaller_leads__is_deleted=False), distinct=True),
         call_count=Count('telecaller_calls', distinct=True),
         followup_count=Count('telecaller_followups', distinct=True),
-        attended_count=Count('telecaller_leads', filter=Q(telecaller_leads__calls__isnull=False) | ~Q(telecaller_leads__status=LeadStatus.NEW), distinct=True),
+        attended_count=Count('telecaller_leads', filter=(Q(telecaller_leads__calls__isnull=False) | ~Q(telecaller_leads__status=LeadStatus.NEW)) & Q(telecaller_leads__is_deleted=False), distinct=True),
         rnr_count=Count('telecaller_calls', filter=tc_rnr_q, distinct=True),
     ).order_by('-lead_count')
 
@@ -525,7 +525,7 @@ def _counselor_list_queryset(branch_id, search_query, status_filter):
         qs = qs.filter(is_active=False)
     return qs.annotate(
         telecaller_count=Count('assigned_telecallers', distinct=True),
-        lead_count=Count('counselor_leads', distinct=True),
+        lead_count=Count('counselor_leads', filter=Q(counselor_leads__is_deleted=False), distinct=True),
     ).order_by('-date_joined')
 
 

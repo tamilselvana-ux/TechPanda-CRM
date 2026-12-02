@@ -15,6 +15,10 @@ class LeadAdmin(admin.ModelAdmin):
     search_fields = ('name', 'phone', 'email', 'notes')
     ordering = ('-created_at',)
 
+    def get_queryset(self, request):
+        # Django admin sees soft-deleted leads too (restore / audit).
+        return Lead.all_objects.select_related('channel')
+
 @admin.register(LeadImportHistory)
 class LeadImportHistoryAdmin(admin.ModelAdmin):
     list_display = ('file_name', 'uploaded_by', 'uploaded_on', 'records', 'successful', 'failed', 'status')

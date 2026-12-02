@@ -17,7 +17,7 @@ def admin_channels_list(request):
     search_query = request.GET.get('search', '').strip()
     status_filter = request.GET.get('status', '').strip()
 
-    channels_qs = Channel.objects.annotate(lead_count=Count('leads'))
+    channels_qs = Channel.objects.annotate(lead_count=Count('leads', filter=Q(leads__is_deleted=False)))
 
     if search_query:
         channels_qs = channels_qs.filter(name__icontains=search_query)

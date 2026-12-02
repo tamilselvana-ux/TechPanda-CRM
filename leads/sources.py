@@ -245,6 +245,28 @@ def lookup_channel(name):
             or Channel.objects.filter(name__icontains=name).first())
 
 
+# ------------------------------------------------------------------ first source stays
+# A lead keeps the source of the channel it came from first (Meta Ads, Facebook, Instagram, WhatsApp,
+# Google Call, TeleCRM labels, Walk-in, Manual ...). Clean-up / relabel commands may only change a source
+# the sheet / website set itself, or a blank / generic one.
+_GENERIC_SOURCES = {'', 'website', 'google sheets', 'google sheet'}
+_WEBSITE_SET_SOURCES = {GOOGLE_SEO.lower(), GOOGLE_ADS.lower()}
+
+
+def source_may_be_relabelled(source, connection_names=()) -> bool:
+    """True for a blank / generic source ("Website", "Google Sheets", a sheet connection's name) or one the
+    sheet / website rule set (Google SEO / Google Ads); False for a first source from another channel."""
+    s = clean_text(source).lower()
+    if s in _GENERIC_SOURCES or s in _WEBSITE_SET_SOURCES:
+        return True
+    return s in {clean_text(n).lower() for n in connection_names if clean_text(n)}
+
+
+def sheet_connection_names() -> list:
+    from leads.models import GoogleSheetConnection
+    return list(GoogleSheetConnection.objects.values_list('name', flat=True))
+
+
 def is_website_channel(channel) -> bool:
     return clean_text(channel).lower() in (_ADS_CHANNELS | _SEO_CHANNELS)
 

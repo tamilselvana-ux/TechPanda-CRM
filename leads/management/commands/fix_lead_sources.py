@@ -22,7 +22,12 @@ Sheet channels (--fix-channels, or --only channels):
   Sheet leads whose saved Channel cell (custom_fields sheet_channel) says SEO / Ads / ... but whose
   channel is still the connection default (e.g. "Google Ads" on an SEO row) get the row's channel,
   and the row's source when the source is still one the sheet set (Google SEO / Google Ads / Website ...).
-  Leads with a blank Channel cell, or whose source was edited by hand, are left unchanged.
+  Leads with a blank Channel cell, or whose source came from another channel first, are left unchanged.
+
+First source stays (every part): a lead's source is only changed when it is blank / generic ("Website",
+"Google Sheets", a sheet connection's name) or was set by the sheet / website rule (Google SEO / Google
+Ads); a lead that came from Meta Ads, Facebook, Instagram, WhatsApp, Google Call, a TeleCRM label, Walk-in
+or Manual first keeps its source (and channel). Repeat enquiries still get the website source / detail.
 
 Leads that came from another source first keep their source. Nothing is deleted or merged.
 The matching LeadEnquiry rows get the same source / detail.
@@ -38,13 +43,17 @@ from django.db import IntegrityError, transaction
 from leads.models import DuplicateLeadRecord, GoogleSheetRowMapping, Lead
 from leads.models_enquiry import LeadEnquiry, enquiry_source_for
 from leads.sources import (
-    classify_stored_phone, has_ads_marker, is_website_channel, sheet_channel_value, sheet_form_value,
-    sheet_website_source,
+    classify_stored_phone, has_ads_marker, is_website_channel, sheet_channel_value, sheet_connection_names,
+    sheet_form_value, sheet_website_source, source_may_be_relabelled,
 )
 from telecrm_sync.mapper import determine_lead_source_details, ms_to_datetime
 from telecrm_sync.models import TeleCRMAction, TeleCRMLead
 
 OLD_IMPORT_SOURCES = {'TeleCRM', 'Manual', 'Phone', 'WhatsApp', 'Facebook', 'Meta Ads'}
+# The old TeleCRM import's placeholders: the only TeleCRM-part sources that may be renamed. A lead whose
+# source is a real first channel (Manual, WhatsApp, Facebook, Meta Ads ...) keeps it (detail may be added).
+IMPORT_PLACEHOLDER_SOURCES = {'TeleCRM', 'Phone'}
+FIRST_SOURCE_KEPT = 'first source from another channel (kept)'
 SHEET_SOURCE = 'Google Sheets'
 CREATED_TOLERANCE_S = 120
 
@@ -89,6 +98,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **opts):
         self.dry = opts['dry_run'] or not opts['apply']
+        self.connection_names = sheet_connection_names()
         self.batch = max(20, opts['batch'])
         self.n_examples = opts['examples']
         self.refetch = opts['refetch']
@@ -146,6 +156,9 @@ class Command(BaseCommand):
                 if not new_source or (new_source, new_detail) == (lead.source, lead.source_detail):
                     part.skipped['already correct'] += 1
                     continue
+                if new_source != lead.source and lead.source not in IMPORT_PLACEHOLDER_SOURCES                         and not source_may_be_relabelled(lead.source, self.connection_names):
+                    part.skipped[FIRST_SOURCE_KEPT] += 1
+                    continue
                 part.change(lead, new_source, new_detail, self.n_examples)
             self._flush(part)
         return part
@@ -153,13 +166,9 @@ class Command(BaseCommand):
     # ------------------------------------------------------------------ sheet channels
     def _sheet_channels(self) -> Part:
         from lead_channels.models import Channel
-        from leads.sources import (
-            GOOGLE_ADS, GOOGLE_SEO, INSTAGRAM, META_ADS, WEBSITE, channel_for_source, lookup_channel,
-            sheet_row_source_channel,
-        )
+        from leads.sources import channel_for_source, lookup_channel, sheet_row_source_channel
         part = Part('sheet channels')
         part.header = 'old source / channel -> new source / channel: leads'
-        sheet_set_sources = {SHEET_SOURCE, WEBSITE, GOOGLE_SEO, GOOGLE_ADS, META_ADS, INSTAGRAM}
         names = dict(Channel.objects.values_list('id', 'name'))
         resolved = {}
         last = 0
@@ -176,8 +185,10 @@ class Command(BaseCommand):
                 if not cell:
                     part.skipped['blank Channel cell (connection default kept)'] += 1
                     continue
-                if lead.source not in sheet_set_sources:
-                    part.skipped['source not set by the sheet / edited by hand (kept)'] += 1
+                # First source stays: source AND channel are only fixed when the sheet / website set the
+                # source (or it is blank / generic); a Meta / WhatsApp / Google Call ... lead is left alone.
+                if not source_may_be_relabelled(lead.source, self.connection_names):
+                    part.skipped[FIRST_SOURCE_KEPT] += 1
                     continue
                 website = sheet_website_source(cell, str(cf.get('sheet_form') or ''), '')
                 src, detail, ch_name, how = sheet_row_source_channel(row_channel=cell, website=website)
@@ -283,8 +294,8 @@ class Command(BaseCommand):
                 if kind != 'india' and len(part.phone_examples) < 5:
                     part.phone_examples.append(f"#{lead.pk} {lead.name[:20]!r} {lead.phone!r} -> {kind}"
                                                + (f" (would be {fixed})" if kind == 'float_artifact' else ''))
-                if lead.source != SHEET_SOURCE:
-                    part.skipped['came from another source first (kept)'] += 1
+                if not source_may_be_relabelled(lead.source, self.connection_names):
+                    part.skipped[FIRST_SOURCE_KEPT] += 1
                     continue
                 cf = lead.custom_fields if isinstance(lead.custom_fields, dict) else {}
                 answers = cf.get('all_answers') if isinstance(cf.get('all_answers'), dict) else {}

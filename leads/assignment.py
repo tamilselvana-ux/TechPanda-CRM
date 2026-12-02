@@ -164,7 +164,7 @@ def assign_new_lead(lead, branch=None, source="Google Sheet", triggered_by=None,
             role=UserRole.SALES_HEAD,
             branch_access__branch=target_branch,
             is_active=True
-        ).annotate(cnt=Count('manager_leads')).order_by('cnt', 'id').first() if target_branch is not None else None
+        ).annotate(cnt=Count('manager_leads', filter=Q(manager_leads__is_deleted=False))).order_by('cnt', 'id').first() if target_branch is not None else None
         if not selected_manager:
             selected_manager = User.objects.filter(role=UserRole.SALES_HEAD, is_active=True).first()
 

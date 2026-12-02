@@ -16,7 +16,10 @@ connection's name as source, not already soft-deleted. For each candidate:
     custom_fields['sheet_duplicate_cleanup']). Never hard-deleted.
   * duplicate WITH activity: listed only, not touched.
   * not a duplicate: ".0" phone normalised; source set by the website rule (Google SEO / Google Ads /
-    Website) from the row's channel / form (saved on the lead, or re-read with --refetch).
+    Website) from the row's channel / form (saved on the lead, or re-read with --refetch) - ONLY when the
+    source is blank / generic or was set by the sheet / website; a lead that came from another channel
+    first (Meta Ads, Facebook, Instagram, WhatsApp, Google Call, TeleCRM label, Walk-in, Manual) keeps it.
+  * the repeat enquiry a merged duplicate leaves on the original carries the website source / detail.
 
 Dry run by default; --apply writes. Idempotent: soft-deleted leads are no longer candidates and every
 fix is skipped when already done.
@@ -35,7 +38,7 @@ from activities.models import Activity
 from leads.duplicates import normalize_phone, phone_match_variants
 from leads.models import GoogleSheetConnection, GoogleSheetRowMapping, Lead, LeadStatus
 from leads.models_enquiry import LeadEnquiry, enquiry_source_for
-from leads.sources import sheet_channel_value, sheet_form_value, sheet_website_source
+from leads.sources import sheet_channel_value, sheet_form_value, sheet_website_source, source_may_be_relabelled
 
 SYSTEM_ACTIONS = {
     'Lead Created', 'Lead Assignment Pending', 'Lead Auto-Assigned',
@@ -181,12 +184,16 @@ class Command(BaseCommand):
                 moved += 1
             if not moved:
                 cf = lead.custom_fields if isinstance(lead.custom_fields, dict) else {}
+                # The website row's own source / detail (the original keeps ITS first source).
+                website = sheet_website_source(str(cf.get('sheet_channel') or ''), str(cf.get('sheet_form') or ''),
+                                               f"{self.conn.name} {self.conn.worksheet_name}")
+                enq_source, enq_detail = website if website else (lead.source, lead.source_detail)
                 LeadEnquiry.objects.get_or_create(
-                    source=enquiry_source_for(lead.source),
+                    source=enquiry_source_for(enq_source),
                     provider_event_id=f"sheet_dup_cleanup:{lead.pk}",
                     defaults={
                         'lead': original, 'occurred_at': lead.created_at, 'branch_id': lead.branch_id,
-                        'source_detail': lead.source_detail or str(cf.get('sheet_form') or '')[:255],
+                        'source_detail': (enq_detail or lead.source_detail or str(cf.get('sheet_form') or ''))[:255],
                         'is_new_lead': False,
                         'payload': {'moved_from_duplicate_lead': lead.pk, 'connection': self.conn.id},
                     },
@@ -218,7 +225,9 @@ class Command(BaseCommand):
         else:
             channel, form = str(cf.get('sheet_channel') or ''), str(cf.get('sheet_form') or '')
             known = bool(channel or form)
-        if known:
+        if known and not source_may_be_relabelled(lead.source, [self.conn.name]):
+            counts['not a duplicate: first source from another channel (kept)'] += 1
+        elif known:
             website = sheet_website_source(channel, form, f"{self.conn.name} {self.conn.worksheet_name}")
             new_source, new_detail = website if website else ('Google Sheets', '')
             if (new_source, new_detail) != (lead.source, lead.source_detail):

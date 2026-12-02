@@ -2,7 +2,7 @@ import csv
 import io
 import openpyxl
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Q
 from .models import Lead, LeadStatus, LeadImportHistory
 from accounts.models import User, UserRole
 from lead_channels.models import Channel
@@ -150,7 +150,7 @@ def import_leads_file(uploaded_file, user):
                         branch_tcs = tc_qs.filter(branch=branch_obj)
                         if branch_tcs.exists():
                             tc_qs = branch_tcs
-                    new_lead.assigned_telecaller = tc_qs.annotate(cnt=Count('telecaller_leads')).order_by('cnt', 'id').first() if tc_qs.exists() else None
+                    new_lead.assigned_telecaller = tc_qs.annotate(cnt=Count('telecaller_leads', filter=Q(telecaller_leads__is_deleted=False))).order_by('cnt', 'id').first() if tc_qs.exists() else None
                     new_lead.branch = branch_obj or default_branch
                 else:
                     # Admin or batch import: auto-assign manager and telecaller
