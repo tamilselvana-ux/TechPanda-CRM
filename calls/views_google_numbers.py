@@ -13,7 +13,7 @@ from django.views.decorators.http import require_POST
 from accounts.permissions import admin_required
 from branches.models import Branch
 
-from .models import CallDevice, GoogleCallNumber, normalize_google_number
+from .models import CallDevice, CallEvent, GoogleCallNumber, format_google_number, normalize_google_number
 
 
 class GoogleCallNumberForm(forms.ModelForm):
@@ -79,10 +79,44 @@ def google_call_numbers(request):
             obj = form.save()
             messages.success(request, f"Google number {obj.formatted} added for {obj.branch.name}.")
             return redirect('google_call_numbers')
-    numbers = GoogleCallNumber.objects.select_related('branch', 'device', 'device__user').order_by('-is_active', 'branch__name', 'number')
+    numbers = list(GoogleCallNumber.objects.select_related('branch', 'device', 'device__user')
+                   .order_by('-is_active', 'branch__name', 'number'))
+    _annotate_reporting(numbers)
     return render(request, 'admin/google_call_numbers.html', {
-        'numbers': numbers, 'form': form, 'unmapped': numbers.filter(is_active=True, device__isnull=True).count(),
+        'numbers': numbers, 'form': form,
+        'unmapped': sum(1 for n in numbers if n.is_active and n.device_id is None),
+        'unreported': [n for n in numbers if n.is_active and not n.reporting_phones],
+        'any_reports': any(n.reporting_phones for n in numbers),
     })
+
+
+def _annotate_reporting(numbers):
+    """
+    n.reporting_phones: phones whose app (v1.3+) currently reports this number in X-Google-Numbers;
+    n.last_call: latest call that rang on it (CallEvent.receiving_number, else a Google Call enquiry).
+    Three queries for the whole list.
+    """
+    from django.db.models import Max
+    from leads.models_enquiry import EnquirySource, LeadEnquiry
+    reporting = {}
+    for dev in CallDevice.objects.exclude(reported_numbers='').select_related('user'):
+        for num in dev.reported_numbers.split(','):
+            reporting.setdefault(num, []).append(dev)
+    by_event = dict(CallEvent.objects.filter(receiving_number__in=[n.number for n in numbers])
+                    .values('receiving_number').annotate(last=Max('started_at')).values_list('receiving_number', 'last'))
+    forms = {}
+    for n in numbers:
+        forms[n.number] = n.number
+        forms[format_google_number(n.number)] = n.number
+    by_enquiry = {}
+    for stored, last in (LeadEnquiry.objects.filter(source=EnquirySource.GOOGLE_CALL, google_call_number__in=list(forms))
+                         .values('google_call_number').annotate(last=Max('occurred_at'))
+                         .values_list('google_call_number', 'last')):
+        key = forms[stored]
+        by_enquiry[key] = max(filter(None, [by_enquiry.get(key), last]))
+    for n in numbers:
+        n.reporting_phones = reporting.get(n.number, [])
+        n.last_call = max(filter(None, [by_event.get(n.number), by_enquiry.get(n.number)]), default=None)
 
 
 @admin_required

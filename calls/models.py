@@ -129,6 +129,11 @@ class CallDevice(models.Model):
     last_seen_at = models.DateTimeField(null=True, blank=True)
     last_call_sync_at = models.DateTimeField(null=True, blank=True)
     last_recording_at = models.DateTimeField(null=True, blank=True)
+    reported_numbers = models.CharField(
+        max_length=255, blank=True, default='', db_default='',
+        help_text="Google numbers of this phone's SIMs, from the app's X-Google-Numbers header (comma list)",
+    )
+    reported_numbers_at = models.DateTimeField(null=True, blank=True)
     sync_cutoff_date = models.DateField(
         null=True,
         blank=True,
@@ -196,6 +201,10 @@ class CallEvent(models.Model):
     duration_sec = models.PositiveIntegerField(default=0)
     sim_account_id = models.CharField(max_length=100, blank=True, default='')
     contact_name = models.CharField(max_length=150, blank=True, default='')
+    receiving_number = models.CharField(
+        max_length=10, blank=True, default='', db_default='', db_index=True,
+        help_text="10-digit Google number of the SIM the call rang on (app v1.3+); '' = not reported",
+    )
 
     is_new_lead = models.BooleanField(default=False, help_text="This call created the lead.")
     needs_callback = models.BooleanField(default=False, db_index=True)

@@ -42,6 +42,14 @@
   </div>
   {% endif %}
 
+  {% if unreported %}
+  <div class="gn-card" style="border-color: #fecaca; background: #fef2f2;" data-testid="gn-unreported-warning">
+    <strong>No phone reports {{ unreported|length }} active number{{ unreported|length|pluralize }}:</strong>
+    {% for n in unreported %}<span class="gn-num">{{ n.formatted }}</span> ({{ n.branch.name }}){% if not forloop.last %}, {% endif %}{% endfor %}.
+    {% if any_reports %}No Call Sync app (v1.3+) currently says it has {{ unreported|length|pluralize:"this SIM,these SIMs" }}.{% else %}No phone runs Call Sync v1.3+ yet (it reports its Google numbers).{% endif %}
+  </div>
+  {% endif %}
+
   <div class="gn-card">
     <h2 style="font-size: 1rem; font-weight: 800; margin: 0 0 10px;">Add a number</h2>
     <form method="post" class="gn-form" data-testid="gn-add-form" novalidate>
@@ -61,7 +69,7 @@
 
   <div class="gn-card" style="padding: 0; overflow-x: auto;">
     <table class="gn-table" data-testid="gn-table">
-      <thead><tr><th>Number</th><th>Label</th><th>Branch</th><th>Phone (Call Sync)</th><th>SIM</th><th>Status</th><th></th></tr></thead>
+      <thead><tr><th>Number</th><th>Label</th><th>Branch</th><th>Phone (Call Sync)</th><th>SIM</th><th>Reported by</th><th>Last call</th><th>Status</th><th></th></tr></thead>
       <tbody>
         {% for n in numbers %}
         <tr class="{% if not n.is_active %}gn-muted{% endif %}" data-testid="gn-row-{{ n.pk }}">
@@ -70,6 +78,8 @@
           <td>{{ n.branch.name }}</td>
           <td>{% if n.device %}{{ n.device.user.get_full_name|default:n.device.user.username }}<br><span class="gn-sub">{{ n.device.user.username }}{% if n.device.google_sim %} &middot; app SIM {{ n.device.google_sim }}{% endif %}</span>{% else %}<span class="gn-badge gn-warn">Not assigned</span>{% endif %}</td>
           <td>{{ n.sim_account_id|default:"-" }}</td>
+          <td data-testid="gn-reported-{{ n.pk }}">{% for d in n.reporting_phones %}{{ d.user.get_full_name|default:d.user.username }}<br><span class="gn-sub">{{ d.user.username }} &middot; {{ d.reported_numbers_at|date:"d M, h:i A" }}</span>{% if not forloop.last %}<br>{% endif %}{% empty %}{% if n.is_active %}<span class="gn-badge gn-warn">No phone reports it</span>{% else %}<span class="gn-sub">-</span>{% endif %}{% endfor %}</td>
+          <td data-testid="gn-last-call-{{ n.pk }}">{% if n.last_call %}{{ n.last_call|date:"d M Y, h:i A" }}{% else %}<span class="gn-sub">Never</span>{% endif %}</td>
           <td>{% if n.is_active %}<span class="gn-badge gn-on">Active</span>{% else %}<span class="gn-badge gn-off">Inactive</span>{% endif %}</td>
           <td style="white-space: nowrap; text-align: right;">
             <a href="{% url 'google_call_number_edit' n.pk %}" class="btn btn-sm btn-outline-secondary" data-testid="gn-edit-{{ n.pk }}">Edit</a>
@@ -80,7 +90,7 @@
           </td>
         </tr>
         {% empty %}
-        <tr><td colspan="7" class="gn-sub" style="text-align: center; padding: 24px;">No Google numbers yet. Add the first one above.</td></tr>
+        <tr><td colspan="9" class="gn-sub" style="text-align: center; padding: 24px;">No Google numbers yet. Add the first one above.</td></tr>
         {% endfor %}
       </tbody>
     </table>

@@ -6,8 +6,9 @@ Re-resolve existing Google Call enquiries with Master Setup -> Google Call Numbe
   python manage.py reclassify_google_calls            (dry run: counts + examples, writes nothing)
   python manage.py reclassify_google_calls --apply
 
-For every LeadEnquiry(source='google_call'): find its CallEvent (provider id, else the lead's call within
-15 minutes), resolve device + SIM -> active GoogleCallNumber.
+For every LeadEnquiry(source='google_call'): the receiving number the app (v1.3+) reported (enquiry payload,
+else its CallEvent) -> active GoogleCallNumber; without one, find its CallEvent (provider id, else the lead's
+call within 15 minutes) and resolve device + SIM -> active GoogleCallNumber.
   * resolved: google_call_number and branch are set from the number (a hidden one comes back);
   * not resolvable: marked not-Google - google_call_number cleared and payload['not_google_call'] set with
     the reason. Hidden from Google Call Leads, never deleted (re-running after mapping more phones brings
@@ -21,7 +22,7 @@ from collections import Counter, defaultdict
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from calls.google_numbers import match_call_events, resolve_google_number
+from calls.google_numbers import match_call_events, resolve_google_number, resolve_receiving_number
 from calls.models import GoogleCallNumber
 from leads.models_enquiry import EnquirySource, LeadEnquiry
 
@@ -41,7 +42,9 @@ class Command(BaseCommand):
         if not GoogleCallNumber.objects.filter(is_active=True).exists():
             raise CommandError("No active Google Call Numbers: add them in Master Setup first.")
         mapped = GoogleCallNumber.objects.filter(is_active=True, device__isnull=False).count()
-        if apply and not mapped:
+        reported = LeadEnquiry.objects.filter(source=EnquirySource.GOOGLE_CALL,
+                                              payload__has_key='receiving_number').exclude(payload__receiving_number='').exists()
+        if apply and not mapped and not reported:
             raise CommandError("No active Google number has a phone (Call Sync device) yet: every call would be "
                                "hidden. Assign phones in Master Setup -> Google Call Numbers first.")
         self.stdout.write(self.style.NOTICE(
@@ -60,7 +63,15 @@ class Command(BaseCommand):
                 counts['google call enquiries'] += 1
                 payload = dict(e.payload) if isinstance(e.payload, dict) else {}
                 ce = events.get(e.pk)
-                if ce is None:
+                # App v1.3+ reported the receiving number: it decides (device / SIM mapping ignored).
+                received = str(payload.get('receiving_number') or (ce.receiving_number if ce else '') or '')
+                if received:
+                    if received not in resolved_cache:
+                        resolved_cache[received] = resolve_receiving_number(received)
+                    gnum = resolved_cache[received]
+                    counts['by receiving number (app v1.3+)'] += 1
+                    reason = f"receiving number {received} is not an active Google number"
+                elif ce is None:
                     reason = 'no matching phone call (CallEvent)'
                     gnum = None
                 else:
