@@ -505,7 +505,7 @@ def deleted_leads_view(request):
     search_query = request.GET.get('q', '').strip()
     status_filter = request.GET.get('status', '').strip()
 
-    deleted_qs = Lead.objects.filter(is_deleted=True).select_related('branch', 'deleted_by', 'assigned_telecaller')
+    deleted_qs = Lead.all_objects.filter(is_deleted=True).select_related('branch', 'deleted_by', 'assigned_telecaller')
 
     if search_query:
         deleted_qs = deleted_qs.filter(
@@ -540,7 +540,7 @@ def restore_lead_api(request, lead_id):
     """
     Restores a soft-deleted lead to active lists.
     """
-    lead = get_object_or_404(Lead, id=lead_id)
+    lead = get_object_or_404(Lead.all_objects, id=lead_id)
     lead.is_deleted = False
     lead.deleted_at = None
     lead.deleted_by = None
@@ -557,7 +557,7 @@ def purge_lead_api(request, lead_id):
     if request.user.role not in [UserRole.SUPERADMIN, UserRole.ADMIN, UserRole.SALES_HEAD]:
         return JsonResponse({'status': 'error', 'message': 'Permission denied. Admin only.'}, status=403)
 
-    lead = get_object_or_404(Lead, id=lead_id)
+    lead = get_object_or_404(Lead.all_objects, id=lead_id)
     lead_name = lead.name
     lead.delete()
     return JsonResponse({'status': 'success', 'message': f'Lead #{lead_id} ({lead_name}) permanently deleted'})

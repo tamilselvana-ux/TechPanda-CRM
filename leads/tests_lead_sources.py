@@ -254,7 +254,7 @@ class GoogleSheetWebsiteTests(TestCase):
         self.assertIn("3 leads would change", text)
         self.assertIn("website row, channel never saved (kept, not guessed; use --refetch): 1", text)
         self.assertIn("rows with no channel (never saved): 2", text)   # 'unknown' and the cpc row
-        self.assertIn("came from another source first (kept): 1", text)
+        self.assertIn("first source from another channel (kept): 1", text)
 
         call_command("fix_lead_sources", "--only", "sheets", "--apply", stdout=StringIO())
         for lead in (with_channel, ads_by_channel, cpc, unknown, other_first):

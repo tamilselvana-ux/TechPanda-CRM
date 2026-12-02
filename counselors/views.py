@@ -281,7 +281,7 @@ def admin_counselors_list(request):
 
     counselors_qs = counselors_qs.annotate(
         telecaller_count=Count('assigned_telecallers', distinct=True),
-        lead_count=Count('counselor_leads', distinct=True),
+        lead_count=Count('counselor_leads', filter=Q(counselor_leads__is_deleted=False), distinct=True),
     ).order_by('-date_joined')
 
     total_count = counselors_qs.count()

@@ -210,7 +210,7 @@ def assign_lead_to_team(lead: Lead, branch: Branch = None, method: str = 'Automa
         if branch_managers.exists():
             managers = branch_managers
 
-    assigned_sales_head = managers.annotate(cnt=Count('manager_leads')).order_by('cnt', 'id').first()
+    assigned_sales_head = managers.annotate(cnt=Count('manager_leads', filter=Q(manager_leads__is_deleted=False))).order_by('cnt', 'id').first()
     if assigned_sales_head:
         lead.assigned_sales_head = assigned_sales_head
 
@@ -224,7 +224,7 @@ def assign_lead_to_team(lead: Lead, branch: Branch = None, method: str = 'Automa
             if branch_tc.exists():
                 telecallers = branch_tc
 
-        assigned_telecaller = telecallers.annotate(cnt=Count('telecaller_leads')).order_by('cnt', 'id').first()
+        assigned_telecaller = telecallers.annotate(cnt=Count('telecaller_leads', filter=Q(telecaller_leads__is_deleted=False))).order_by('cnt', 'id').first()
         if assigned_telecaller:
             lead.assigned_telecaller = assigned_telecaller
 

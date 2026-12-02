@@ -140,15 +140,15 @@ def admin_dashboard(request):
 
     # Manager Performance Table
     manager_performance = manager_performance.annotate(
-        lead_count=Count('manager_leads', distinct=True),
+        lead_count=Count('manager_leads', filter=Q(manager_leads__is_deleted=False), distinct=True),
         call_count=Count('manager_calls', distinct=True),
         followup_count=Count('manager_followups', distinct=True),
-        converted_count=Count('manager_leads', filter=Q(manager_leads__status=LeadStatus.CONVERTED), distinct=True)
+        converted_count=Count('manager_leads', filter=(Q(manager_leads__status=LeadStatus.CONVERTED)) & Q(manager_leads__is_deleted=False), distinct=True)
     )
 
     # Telecaller Performance Table
     telecaller_performance = telecaller_performance.annotate(
-        lead_count=Count('telecaller_leads', distinct=True),
+        lead_count=Count('telecaller_leads', filter=Q(telecaller_leads__is_deleted=False), distinct=True),
         call_count=Count('telecaller_calls', distinct=True),
         followup_count=Count('telecaller_followups', distinct=True)
     )

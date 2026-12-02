@@ -1,6 +1,6 @@
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.core.paginator import Paginator
 from accounts.permissions import admin_required
 from django.views.decorators.http import require_POST
@@ -14,7 +14,7 @@ def admin_branches_list(request):
     search_query = request.GET.get('search', '').strip()
     status_filter = request.GET.get('status', '').strip()
 
-    branches_qs = Branch.objects.annotate(lead_count=Count('leads'))
+    branches_qs = Branch.objects.annotate(lead_count=Count('leads', filter=Q(leads__is_deleted=False)))
 
     if search_query:
         branches_qs = branches_qs.filter(name__icontains=search_query)

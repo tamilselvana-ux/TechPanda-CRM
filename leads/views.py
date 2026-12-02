@@ -1517,15 +1517,20 @@ def admin_lead_create(request):
     UserRole.BRANCH_HEAD, UserRole.BRANCH_ADMIN, UserRole.ACCOUNTANT, UserRole.FINANCE_HEAD
 )
 def admin_lead_detail(request, pk):
+    # A soft-deleted lead is 404 for everyone except Admin / Superadmin (who can still open it to restore).
+    can_see_deleted = request.user.role in (UserRole.ADMIN, UserRole.SUPERADMIN) or request.user.is_superuser
+    manager = Lead.all_objects if can_see_deleted else Lead.objects
     lead = get_object_or_404(
-        Lead.objects.select_related('channel', 'product', 'branch', 'assigned_sales_head', 'assigned_telecaller'),
+        manager.select_related('channel', 'product', 'branch', 'assigned_sales_head', 'assigned_telecaller'),
         pk=pk
     )
     if not can_access_lead(request.user, lead):
         messages.error(request, "Access denied: You do not have permission to access this resource.")
         return redirect('root')
+    if lead.is_deleted:
+        messages.warning(request, "This lead is deleted: it is hidden from every list, count and report.")
 
-    followups = FollowUp.objects.filter(lead=lead).order_by('-created_at')
+    followups = (FollowUp.all_objects if lead.is_deleted else FollowUp.objects).filter(lead=lead).order_by('-created_at')
 
     calls = CallHistory.objects.filter(lead=lead).select_related('caller').order_by('-call_started_at')
 
@@ -2948,7 +2953,7 @@ def admin_offline_leads_list(request):
 
 
 
-    duplicate_count = DuplicateLeadRecord.objects.count()
+    duplicate_count = DuplicateLeadRecord.objects.exclude(original_lead__is_deleted=True).count()
 
     accessible_branch_ids = get_accessible_branch_ids(request.user)
 
@@ -3062,7 +3067,7 @@ def admin_offline_leads_data_api(request):
 
             'total_count': len(html_parts),
 
-            'duplicate_count': DuplicateLeadRecord.objects.count(),
+            'duplicate_count': DuplicateLeadRecord.objects.exclude(original_lead__is_deleted=True).count(),
 
             'message': 'No spreadsheet connected.',
 
@@ -3230,7 +3235,7 @@ def admin_offline_leads_data_api(request):
 
 
 
-    duplicate_count = DuplicateLeadRecord.objects.count()
+    duplicate_count = DuplicateLeadRecord.objects.exclude(original_lead__is_deleted=True).count()
 
 
 
@@ -3670,7 +3675,7 @@ def admin_google_sheet_connect(request):
 
 
 
-    duplicate_count = DuplicateLeadRecord.objects.count()
+    duplicate_count = DuplicateLeadRecord.objects.exclude(original_lead__is_deleted=True).count()
 
 
 
@@ -4915,7 +4920,7 @@ def admin_duplicate_leads_view(request):
 
     """
 
-    qs = DuplicateLeadRecord.objects.exclude(record_type='ORIGINAL_INGESTION').select_related('original_lead', 'branch', 'original_lead__branch').order_by('-submitted_at')
+    qs = DuplicateLeadRecord.objects.exclude(record_type='ORIGINAL_INGESTION').exclude(original_lead__is_deleted=True).select_related('original_lead', 'branch', 'original_lead__branch').order_by('-submitted_at')
 
 
 
@@ -5241,7 +5246,7 @@ def admin_duplicate_leads_export(request):
 
 
 
-    qs = DuplicateLeadRecord.objects.exclude(record_type='ORIGINAL_INGESTION').select_related('original_lead', 'branch', 'original_lead__branch').order_by('-submitted_at')
+    qs = DuplicateLeadRecord.objects.exclude(record_type='ORIGINAL_INGESTION').exclude(original_lead__is_deleted=True).select_related('original_lead', 'branch', 'original_lead__branch').order_by('-submitted_at')
 
 
 

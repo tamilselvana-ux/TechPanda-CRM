@@ -134,14 +134,14 @@ def auto_handoff_lead_to_counselor(lead, triggered_by=None):
     """Round-robin auto-select the least-loaded active Counselor in the lead's branch and hand off.
     No-op (returns None) if there's no branch or no active counselor available - does NOT raise,
     since this is called automatically from a status change and must never block that transition."""
-    from django.db.models import Count
+    from django.db.models import Count, Q
     from accounts.models import User, UserRole
 
     if not lead.branch_id:
         return None
     candidate = (
         User.objects.filter(role=UserRole.COUNSELOR, branch_id=lead.branch_id, is_active=True)
-        .annotate(cnt=Count('counselor_leads'))
+        .annotate(cnt=Count('counselor_leads', filter=Q(counselor_leads__is_deleted=False)))
         .order_by('cnt', 'id')
         .first()
     )

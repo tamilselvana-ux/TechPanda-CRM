@@ -140,16 +140,16 @@ class CleanupSheetDuplicatesTests(SheetBase):
         self.assertTrue(self.dup.is_deleted)
         self.assertIsNotNone(self.dup.deleted_at)
         self.assertEqual(self.dup.custom_fields["sheet_duplicate_cleanup"]["original_lead"], self.orig.pk)
-        self.assertTrue(Lead.objects.filter(pk=self.dup.pk).exists())                 # soft, not hard delete
+        self.assertTrue(Lead.all_objects.filter(pk=self.dup.pk).exists())                 # soft, not hard delete
         self.assertEqual(GoogleSheetRowMapping.objects.get(row_index=2, connection=self.conn).lead_id, self.orig.pk)
         repeat = LeadEnquiry.objects.get(lead=self.orig, provider_event_id=f"sheet_dup_cleanup:{self.dup.pk}")
         self.assertFalse(repeat.is_new_lead)
         self.assertFalse(self.dup_worked.is_deleted)                                    # has a follow-up
         self.assertEqual((self.single.phone, self.single.source, self.single.source_detail),
                          ("9840066677", "Google Ads", "Home popup | google / cpc"))
-        before = (Lead.objects.filter(is_deleted=True).count(), LeadEnquiry.objects.count())
+        before = (Lead.all_objects.filter(is_deleted=True).count(), LeadEnquiry.objects.count())
         out = self._run("--apply")
         self.assertIn("duplicate WITH activity (listed, not touched): 1", out)
         self.assertNotIn("merged into original", out)
         self.assertNotIn("not a duplicate -> fixed", out)
-        self.assertEqual((Lead.objects.filter(is_deleted=True).count(), LeadEnquiry.objects.count()), before)
+        self.assertEqual((Lead.all_objects.filter(is_deleted=True).count(), LeadEnquiry.objects.count()), before)

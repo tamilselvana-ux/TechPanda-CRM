@@ -8,7 +8,17 @@ class FollowUpStatus(models.TextChoices):
     CANCELLED = 'Cancelled', 'Cancelled'
     OVERDUE = 'Overdue', 'Overdue'
 
+class ActiveFollowUpManager(models.Manager):
+    """Default FollowUp manager: follow-ups of soft-deleted leads are hidden (lists, counts, badges)."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(lead__is_deleted=False)
+
+
 class FollowUp(models.Model):
+    objects = ActiveFollowUpManager()
+    all_objects = models.Manager()
+
     lead = models.ForeignKey(
         'leads.Lead',
         on_delete=models.CASCADE,
@@ -48,6 +58,7 @@ class FollowUp(models.Model):
 
     class Meta:
         ordering = ['follow_up_date', 'follow_up_time']
+        base_manager_name = 'all_objects'   # FK access / refresh / cascades see every row
 
     def clean(self):
         super().clean()

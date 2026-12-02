@@ -76,7 +76,22 @@ class LeadOwnerType(models.TextChoices):
     SALES_HEAD = 'SALES_HEAD', 'Sales Head'
     ADMIN = 'ADMIN', 'Admin'
 
+class ActiveLeadManager(models.Manager):
+    """
+    Default Lead manager: soft-deleted leads (is_deleted=True) are hidden everywhere - lists, counts,
+    reverse relations (branch.leads, user.telecaller_leads ...), forms, search, exports.
+    Use Lead.all_objects only for admin / restore / cleanup code that must see deleted rows.
+    FK access (followup.lead) uses the base manager and still works for a deleted lead.
+    """
+
+    def get_queryset(self):
+        return super().get_queryset().filter(is_deleted=False)
+
+
 class Lead(models.Model):
+    objects = ActiveLeadManager()
+    all_objects = models.Manager()
+
     name = models.CharField(max_length=150)
     category = models.CharField(
         max_length=20,
@@ -295,6 +310,8 @@ class Lead(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        # Plain manager for FK access, refresh_from_db, save() UPDATEs and cascades (sees deleted rows).
+        base_manager_name = 'all_objects'
         indexes = [
             models.Index(fields=['status', 'updated_at'], name='lead_stat_upd_idx'),
             models.Index(fields=['is_deleted', 'created_at'], name='lead_del_created_idx'),

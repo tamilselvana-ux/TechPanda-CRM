@@ -144,9 +144,9 @@ class RetryTests(AllocBase):
         self.assertEqual((assigned, pending), (1, 0))
         self.assertEqual(Lead.objects.get(pk=recent.pk).assigned_telecaller, self.tcs[0])
         self.assertIsNone(Lead.objects.get(pk=old.pk).assigned_telecaller)
-        self.assertIsNone(Lead.objects.get(pk=deleted.pk).assigned_telecaller)
+        self.assertIsNone(Lead.all_objects.get(pk=deleted.pk).assigned_telecaller)
         self.assertEqual(retry_pending_assignments(include_older=True), (1, 0))   # old one, never the deleted
-        self.assertIsNone(Lead.objects.get(pk=deleted.pk).assigned_telecaller)
+        self.assertIsNone(Lead.all_objects.get(pk=deleted.pk).assigned_telecaller)
 
     @override_settings(ALLOCATION_RETRY_DAYS=3)
     def test_scheduler_command_and_button(self):
