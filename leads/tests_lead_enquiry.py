@@ -150,7 +150,7 @@ class GoogleCallPageTests(TestCase):
         self.assertEqual(row.occurred_at.date(), call_time.date())
         self.assertEqual(row.google_call_number, "+91 98846 78282")
         self.assertContains(resp, "Repeat")
-        self.assertContains(resp, f"#{meta.lead.pk}")
+        self.assertContains(resp, f'data-open-360="{meta.lead.pk}"')   # caller opens Lead 360 (no lead ID shown)
 
         # Date filter is on the call date, not the lead's creation date.
         d = timezone.localtime(row.occurred_at).date().isoformat()

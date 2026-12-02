@@ -51,7 +51,7 @@ def lead_360_data(request, lead_id):
             'color': '#0284c7',
             'bg_color': '#f0f9ff',
             'title': f"Call: {outcome}",
-            'description': f"Duration: {dur_str} &bull; Caller: {caller_name}",
+            'description': f"Duration: {dur_str} • Caller: {caller_name}",
             'notes': c.notes or '',
             'recording_url': rec_url,
             'details': {
@@ -114,8 +114,8 @@ def lead_360_data(request, lead_id):
                 'color': '#7c3aed',
                 'bg_color': '#f5f3ff',
                 'title': f"Enrolled: {enr.enrollment_number}",
-                'description': f"Program: {enr.product.name if enr.product else 'Course'} &bull; Plan: {enr.payment_plan}",
-                'notes': f"Total Fee: ₹{total_payable:,.2f} &bull; Status: {enr.payment_status}",
+                'description': f"Program: {enr.product.name if enr.product else 'Course'} • Plan: {enr.payment_plan}",
+                'notes': f"Total Fee: ₹{total_payable:,.2f} • Status: {enr.payment_status}",
                 'recording_url': '',
                 'details': {
                     'enrollment_number': enr.enrollment_number,
@@ -135,8 +135,8 @@ def lead_360_data(request, lead_id):
                     'color': '#16a34a' if tx.status == 'Approved' else '#d97706',
                     'bg_color': '#f0fdf4' if tx.status == 'Approved' else '#fffbeb',
                     'title': f"Payment ₹{tx.amount:,.2f} ({tx.status})",
-                    'description': f"Method: {tx.payment_method} &bull; Ref/UTR: {tx.transaction_reference or 'N/A'}",
-                    'notes': f"Receipt: {tx.receipt_number or 'Pending'} &bull; Verified: {tx.status}",
+                    'description': f"Method: {tx.payment_method} • Ref/UTR: {tx.transaction_reference or 'N/A'}",
+                    'notes': f"Receipt: {tx.receipt_number or 'Pending'} • Verified: {tx.status}",
                     'recording_url': '',
                     'details': {
                         'amount': float(tx.amount),
@@ -214,7 +214,7 @@ def lead_360_data(request, lead_id):
                     'color': '#0284c7',
                     'bg_color': '#f0f9ff',
                     'title': f"TeleCRM {act_type.replace('_', ' ').title()}: {outcome}",
-                    'description': f"Duration: {dur_str} &bull; User: {tc_act.employee_uid or 'Telecaller'}",
+                    'description': f"Duration: {dur_str} • User: {tc_act.employee_uid or 'Telecaller'}",
                     'notes': tc_act.display_text or '',
                     'recording_url': '',
                     'details': {
@@ -284,7 +284,7 @@ def lead_360_data(request, lead_id):
                     'color': '#2563eb',
                     'bg_color': '#eff6ff',
                     'title': 'TeleCRM Meta Lead Intake',
-                    'description': f"Page: {tc_act.campaign_name or 'N/A'} &bull; Form: {tc_act.form_name or 'N/A'}",
+                    'description': f"Page: {tc_act.campaign_name or 'N/A'} • Form: {tc_act.form_name or 'N/A'}",
                     'notes': tc_act.display_text or '',
                     'recording_url': '',
                     'details': {

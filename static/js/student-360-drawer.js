@@ -6,6 +6,28 @@
 let currentDrawerData = null;
 let currentDrawerTab = 'timeline';
 
+// Every value the drawer puts into HTML comes from users / leads / WhatsApp senders: escape it.
+function escapeHtml(value) {
+ return String(value === null || value === undefined ? '' : value)
+ .replace(/&/g, '&amp;')
+ .replace(/</g, '&lt;')
+ .replace(/>/g, '&gt;')
+ .replace(/"/g, '&quot;')
+ .replace(/'/g, '&#39;');
+}
+
+// Only plain hex colours from the server reach a style attribute.
+function safeColor(value, fallback) {
+ return /^#[0-9a-fA-F]{3,8}$/.test(String(value || '')) ? value : fallback;
+}
+
+// Recordings: same-site paths or http(s) links only (no javascript: / data: URLs).
+function safeMediaUrl(value) {
+ const url = String(value || '').trim();
+ if (/^\/(?!\/)/.test(url) || /^https?:\/\//i.test(url)) return escapeHtml(url);
+ return '';
+}
+
 async function openStudent360Drawer(leadId) {
  const drawer = document.getElementById('student360Drawer');
  const backdrop = document.getElementById('student360Backdrop');
@@ -49,10 +71,11 @@ async function openStudent360Drawer(leadId) {
  }
  } catch (err) {
  console.error("Error opening Student 360 Drawer:", err);
+ const safeId = parseInt(leadId, 10) || 0;
  loading.innerHTML = `
  <div style="color: #dc2626; font-weight: 700; font-size: 0.9rem;">Failed to load student timeline</div>
- <div style="font-size: 0.8rem; color: #64748b; margin-top: 4px;">${err.message || 'Server error occurred'}</div>
- <button type="button" class="btn btn-sm btn-secondary" style="margin-top: 12px;" onclick="openStudent360Drawer(${leadId})">Retry</button>
+ <div style="font-size: 0.8rem; color: #64748b; margin-top: 4px;">${escapeHtml(err.message || 'Server error occurred')}</div>
+ <button type="button" class="btn btn-sm btn-secondary" style="margin-top: 12px;" onclick="openStudent360Drawer(${safeId})">Retry</button>
  `;
  }
 }
@@ -110,7 +133,7 @@ function renderDrawerHeader(student) {
  }
 
  if (btnEnroll) {
- btnEnroll.href = `/leads/${student.id}/enroll/`;
+ btnEnroll.href = `/leads/${parseInt(student.id, 10) || 0}/enroll/`;
  if (student.enrollment_number) {
  btnEnrollText.textContent = `Enrolled (${student.enrollment_number})`;
  btnEnroll.className = 'btn btn-sm btn-secondary';
@@ -178,30 +201,31 @@ function renderDrawerTimeline(events, filterTab) {
  list.style.display = 'block';
  empty.style.display = 'none';
 
- itemsContainer.innerHTML = filtered.map(item => `
+ itemsContainer.innerHTML = filtered.map(item => {
+ const color = safeColor(item.color, '#2563eb');
+ const bg = safeColor(item.bg_color, '#f8fafc');
+ const audio = safeMediaUrl(item.recording_url);
+ return `
  <div class="timeline-item-360">
- <div class="node-icon" style="background: ${item.color || '#2563eb'};"></div>
+ <div class="node-icon" style="background: ${color};"></div>
  <div class="timeline-card-360">
  <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px;">
- <strong style="font-size: 0.88rem; color: #1e293b;">${item.title}</strong>
- <span style="font-size: 0.72rem; color: #94a3b8; white-space: nowrap;">${item.display_time}</span>
+ <strong style="font-size: 0.88rem; color: #1e293b;">${escapeHtml(item.title)}</strong>
+ <span style="font-size: 0.72rem; color: #94a3b8; white-space: nowrap;">${escapeHtml(item.display_time)}</span>
  </div>
- <div style="font-size: 0.8rem; color: #475569; margin-top: 3px;">
- ${item.description || ''}
- </div>
+ <div style="font-size: 0.8rem; color: #475569; margin-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere;">${escapeHtml(item.description)}</div>
  ${item.notes ? `
- <div style="margin-top: 6px; padding: 6px 10px; background: ${item.bg_color || '#f8fafc'}; border-radius: 6px; font-size: 0.78rem; color: #334155; border-left: 3px solid ${item.color || '#2563eb'};">
- ${item.notes}
- </div>
+ <div style="margin-top: 6px; padding: 6px 10px; background: ${bg}; border-radius: 6px; font-size: 0.78rem; color: #334155; border-left: 3px solid ${color}; white-space: pre-wrap; overflow-wrap: anywhere;">${escapeHtml(item.notes)}</div>
  ` : ''}
- ${item.recording_url ? `
+ ${audio ? `
  <div style="margin-top: 8px;">
- <audio controls src="${item.recording_url}" style="width: 100%; height: 32px;"></audio>
+ <audio controls src="${audio}" style="width: 100%; height: 32px;"></audio>
  </div>
  ` : ''}
  </div>
  </div>
- `).join('');
+ `;
+ }).join('');
 }
 
 // Global Event Delegation & Esc Key Listener

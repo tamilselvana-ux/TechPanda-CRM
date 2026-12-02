@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 """
-Google Call Leads page redesign: KPIs match the DB, branch pills add up to All, group-by-caller counts,
-date chips, Google-number dropdown, CSV export, permissions unchanged, flat query count, name clean-up,
-call details from CallEvent (duration / answered by / recording).
+Google Call Leads page: ONE ROW PER CALL (no grouping, no lead IDs), caller name opens the Lead 360 drawer,
+KPIs match the DB, branch pills add up to All, date chips, Google-number dropdown, CSV export (same columns,
+no lead ID), permissions unchanged, flat query count, name clean-up, call details from CallEvent
+(call type / duration / answered by / recording).
 """
 
 import csv
@@ -86,19 +87,37 @@ class KpiPillsGroupingTests(GoogleCallPageBase):
         self.assertEqual(resp.context['kpi']['total'], 3)                           # KPIs follow the branch
         self.assertEqual(resp.context['total'], 5)                                  # pills do not
 
-    def test_group_by_caller_default(self):
+    def test_one_row_per_call_latest_first_no_grouping(self):
         resp = self.get()
-        self.assertEqual(resp.context['view_mode'], 'caller')
-        rows = resp.context['page'].object_list
-        self.assertEqual([r['lead'].pk for r in rows], [self.a.pk, self.b.pk, self.c.pk])   # last call desc
-        first = rows[0]
-        self.assertEqual(first['calls'], 3)
-        self.assertEqual(len(first['call_list']), 3)
-        self.assertTrue(first['is_new'])
-        self.assertEqual(first['number'], '+91 98846 78282')                       # last call's number
-        self.assertEqual(rows[2]['caller'], self.c.phone)                          # junk name -> phone
-        self.assertContains(resp, '3 calls')
-        self.assertEqual(self.get(view='calls').context['page'].paginator.count, 5)
+        rows = list(resp.context['page'].object_list)
+        self.assertEqual(len(rows), 5)                                              # every call, no grouping
+        self.assertEqual([e.lead_id for e in rows], [self.a.pk, self.a.pk, self.b.pk, self.a.pk, self.c.pk])
+        times = [e.occurred_at for e in rows]
+        self.assertEqual(times, sorted(times, reverse=True))
+        self.assertEqual(rows[-1].caller_display, self.c.phone)                    # junk name -> phone
+        self.assertNotContains(resp, 'Group by caller')
+        self.assertNotContains(resp, 'All calls')
+        self.assertNotIn('view_mode', resp.context)
+        self.assertEqual(self.get(view='caller').context['page'].paginator.count, 5)   # old param ignored
+
+    def test_no_lead_column_or_ids(self):
+        html = self.get().content.decode()
+        self.assertNotIn('<th>Lead</th>', html)
+        for ld in (self.a, self.b, self.c):
+            self.assertNotIn(f'#{ld.pk}<', html)
+            self.assertNotIn(f'>#{ld.pk}', html)
+        for th in ('Call time', 'Caller', 'Branch', 'Google number', 'Call type', 'Duration', 'Answered by',
+                   'Recording', 'Enquiry', 'Status'):
+            self.assertIn(f'<th>{th}</th>', html)
+        self.assertIn('<th class="gc-owner">Owner</th>', html)
+        self.assertIn('class="gc-owner-name"', html)                               # owner name on one line
+
+    def test_caller_name_opens_lead_360(self):
+        resp = self.get()
+        detail = reverse('admin_lead_detail', args=[self.a.pk])
+        self.assertContains(resp, f'href="{detail}" class="gc-caller" data-open-360="{self.a.pk}"')
+        self.assertContains(resp, 'id="student360Drawer"')                         # drawer is on the page
+        self.assertContains(resp, f'data-copy="{self.a.phone}"')                    # phone keeps Copy
 
     def test_date_chips(self):
         self.assertEqual(self.get(range='today').context['kpi']['total'],
@@ -133,9 +152,12 @@ class KpiPillsGroupingTests(GoogleCallPageBase):
         resp = self.get(gbranch='t_nagar', export='csv')
         self.assertEqual(resp['Content-Type'], 'text/csv; charset=utf-8')
         rows = list(csv.reader(io.StringIO(resp.content.decode('utf-8-sig'))))
-        self.assertEqual(rows[0][:3], ['Call time', 'Caller', 'Phone'])
-        self.assertEqual(len(rows) - 1, 3)
-        self.assertTrue(all(r[3] in ('+91 98846 78282', '+91 89258 75467') for r in rows[1:]))
+        self.assertEqual(rows[0], ['Call time', 'Caller', 'Phone', 'Branch', 'Google number', 'Call type', 'Duration',
+                                   'Answered by', 'Recording', 'New/Repeat', 'Owner', 'Owner role', 'Lead status'])
+        self.assertEqual(len(rows) - 1, 3)                                          # one row per call
+        self.assertTrue(all(r[4] in ('+91 98846 78282', '+91 89258 75467') for r in rows[1:]))
+        self.assertNotIn('Lead ID', rows[0])
+        self.assertFalse(any(str(self.a.pk) == c for r in rows[1:] for c in r))
 
     def test_soft_deleted_lead_calls_hidden(self):
         Lead.objects.filter(pk=self.b.pk).update(is_deleted=True)
@@ -174,13 +196,18 @@ class CallDetailTests(GoogleCallPageBase):
         from drive.models import CallRecording
         rec = CallRecording.objects.create(lead=ld, call_event=ce, file_name='r.m4a')
         resp = self.get()
-        rows = {r['lead'].pk: r for r in resp.context['page'].object_list}
-        d = rows[ld.pk]['call_list'][0]
-        self.assertEqual((d['duration'], d['answered_by'], d['recording_id']), ('2:12', 'Arshiya A', rec.pk))
-        self.assertEqual(rows[missed.pk]['call_list'][0]['answered_by'], "Missed (Arshiya A's phone)")
+        rows = {e.lead_id: e.detail for e in resp.context['page'].object_list}
+        d = rows[ld.pk]
+        self.assertEqual((d['call_type'], d['duration'], d['answered_by'], d['recording_id']),
+                         ('Incoming', '2:12', 'Arshiya A', rec.pk))
+        m = rows[missed.pk]                                                         # backfilled: nearest CallEvent
+        self.assertEqual((m['call_type'], m['duration'], m['answered_by'], m['rang_on']), ('Missed', '-', '-', 'Arshiya A'))
         self.assertContains(resp, reverse('drive_stream_recording', args=[rec.pk]))
-        calls_view = self.get(view='calls').context['page'].object_list
-        self.assertEqual({e.detail['duration'] for e in calls_view}, {'2:12', '-'})
+        self.assertContains(resp, 'gc-badge incoming">Incoming<')
+        self.assertContains(resp, 'gc-badge missed"')
+        csv_rows = list(csv.reader(io.StringIO(self.get(export='csv').content.decode('utf-8-sig'))))
+        by_phone = {r[2]: r for r in csv_rows[1:]}
+        self.assertEqual(by_phone[ld.phone][5:9], ['Incoming', '2:12', 'Arshiya A', 'Yes'])
 
 
 class NameCleanupAndEscapingTests(GoogleCallPageBase):
@@ -194,10 +221,9 @@ class NameCleanupAndEscapingTests(GoogleCallPageBase):
     def test_user_data_escaped(self):
         ld = self.lead('<img src=x onerror=alert(1)>', self.tn)
         self.call(ld, self.now, '+91 98846 78282', self.tn, new=True)
-        for view in ('caller', 'calls'):
-            resp = self.get(view=view)
-            self.assertNotContains(resp, '<img src=x onerror=alert(1)>')
-            self.assertContains(resp, '&lt;img src=x onerror=alert(1)&gt;')
+        resp = self.get()
+        self.assertNotContains(resp, '<img src=x onerror=alert(1)>')
+        self.assertContains(resp, '&lt;img src=x onerror=alert(1)&gt;')
 
 
 class QueryCountTests(GoogleCallPageBase):
@@ -217,12 +243,9 @@ class QueryCountTests(GoogleCallPageBase):
             self.call(ld, self.now - datetime.timedelta(minutes=i, seconds=30), '+91 98846 78383', self.vel)
 
     def test_query_count_flat_1_vs_25_rows(self):
-        for base, view in ((0, 'caller'), (100, 'calls')):
-            LeadEnquiry.objects.all().delete()
-            Lead.all_objects.all().delete()
-            self._callers(1, base)
-            one, _ = self._count(view=view)
-            self._callers(24, base + 1)
-            many, resp = self._count(view=view)
-            self.assertEqual(len(resp.context['page'].object_list), 25)
-            self.assertEqual(many, one, f"{view}: 1 row {one} queries, 25 rows {many} queries")
+        self._callers(1, 0)
+        one, _ = self._count()
+        self._callers(30, 1)                                                        # 62 calls -> a full page
+        many, resp = self._count()
+        self.assertEqual(len(resp.context['page'].object_list), 25)
+        self.assertEqual(many, one, f"1 row {one} queries, 25 rows {many} queries")
