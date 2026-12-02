@@ -5,9 +5,10 @@ Google Call Leads page (admin/google-call-leads/): every call to a branch Google
 LeadEnquiry(source='google_call'), including calls from people who are already leads.
 
 Layout: KPI strip, filter bar (date chips, search, lead status, New / Repeat), branch pills with a
-Google-number dropdown, and a table grouped by caller (default; a row expands to each call) or one row
-per call. CSV export follows the filters. Query count is flat: aggregates for KPIs / pills, then one query
-each for the page's leads, their calls, the matching CallEvents and recordings.
+Google-number dropdown, and a table with ONE ROW PER CALL (latest first, 25 per page): call time, caller
+(name opens the Lead 360 drawer; phone with copy), branch, Google number, call type, duration, answered by,
+recording, New / Repeat, owner, lead status. No lead IDs on the page or in the CSV. Query count is flat:
+two aggregates, the page query, then one query each for the matching CallEvents and recordings.
 """
 
 import csv
@@ -16,7 +17,7 @@ from datetime import datetime, time, timedelta
 
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.db.models import Count, Max, Q
+from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.shortcuts import render
 from django.utils import timezone
@@ -110,21 +111,24 @@ def _call_events(enquiries):
 
 
 def _call_detail(e, ce, recordings):
+    """Call type / duration / answered by / recording of one call, from its CallEvent (else the payload)."""
     payload = e.payload if isinstance(e.payload, dict) else {}
-    duration = ce.duration_sec if ce else payload.get('duration_sec')
-    call_type = (ce.call_type if ce else payload.get('call_type')) or ''
+    duration = int((ce.duration_sec if ce else payload.get('duration_sec')) or 0)
+    raw_type = str((ce.call_type if ce else payload.get('call_type')) or '').lower()
+    answered = raw_type == 'incoming' and duration > 0
+    if not raw_type:
+        call_type = '-'
+    else:
+        call_type = 'Incoming' if answered else 'Missed'      # missed, rejected, or incoming with 0 seconds
+    who = ''
     if ce and ce.telecaller_id:
         who = ce.telecaller.get_full_name() or ce.telecaller.username
-        answered = who if (call_type == 'incoming' and (duration or 0) > 0) else f"{call_type.title() or 'Missed'} ({who}'s phone)"
-    else:
-        answered = call_type.title() if call_type else '-'
-    minutes, seconds = divmod(int(duration or 0), 60)
+    minutes, seconds = divmod(duration, 60)
     return {
-        'enquiry': e,
-        'time': e.occurred_at,
-        'number': e.google_call_number,
+        'call_type': call_type,
         'duration': f"{minutes}:{seconds:02d}" if duration else '-',
-        'answered_by': answered,
+        'answered_by': who if answered and who else '-',
+        'rang_on': '' if answered else who,              # whose phone a missed call rang on
         'recording_id': recordings.get(ce.pk) if ce else None,
     }
 
@@ -144,7 +148,6 @@ def google_call_leads(request):
     kind = g.get('kind', '').strip()
     gbranch = g.get('gbranch', '').strip()
     number = clean_google_phone_digits(g.get('number', ''))
-    view_mode = 'calls' if g.get('view') == 'calls' else 'caller'
     start, end, active_range = _date_window(g.get('range', '').strip(), g.get('date_from', '').strip(),
                                             g.get('date_to', '').strip())
 
@@ -214,50 +217,14 @@ def google_call_leads(request):
     if g.get('export') == 'csv':
         return _export_csv(rows_qs.select_related('branch', *lead_related).order_by('-occurred_at', '-id'))
 
-    if view_mode == 'calls':
-        page = Paginator(rows_qs.select_related('branch', *lead_related).order_by('-occurred_at', '-id'),
-                         PAGE_SIZE).get_page(g.get('page'))
-        enquiries = list(page.object_list)
-        events, recordings = _call_events(enquiries)
-        for e in enquiries:
-            e.detail = _call_detail(e, events.get(e.pk), recordings)
-            e.caller_display = clean_caller_name(e.lead.name, e.lead.phone)
-        page.object_list = enquiries
-    else:
-        grouped = (rows_qs.values('lead_id')
-                   .annotate(calls=Count('id'), last_call=Max('occurred_at'),
-                             new_calls=Count('id', filter=Q(is_new_lead=True)))
-                   .order_by('-last_call', '-lead_id'))
-        page = Paginator(grouped, PAGE_SIZE).get_page(g.get('page'))
-        groups = list(page.object_list)
-        ids = [r['lead_id'] for r in groups]
-        leads = {ld.pk: ld for ld in Lead.objects.filter(pk__in=ids).select_related(
-            'branch', 'assigned_telecaller', 'assigned_counselor', 'assigned_branch_head', 'assigned_sales_head')}
-        calls = list(rows_qs.filter(lead_id__in=ids).select_related('branch').order_by('-occurred_at', '-id'))
-        events, recordings = _call_events(calls)
-        per_lead = {}
-        for e in calls:
-            per_lead.setdefault(e.lead_id, []).append(_call_detail(e, events.get(e.pk), recordings))
-        rows = []
-        for r in groups:
-            lead = leads.get(r['lead_id'])
-            if lead is None:
-                continue
-            lead_calls = per_lead.get(lead.pk, [])
-            last = lead_calls[0]['enquiry'] if lead_calls else None
-            rows.append({
-                'lead': lead,
-                'caller': clean_caller_name(lead.name, lead.phone),
-                'calls': r['calls'],
-                'last_call': r['last_call'],
-                'is_new': r['new_calls'] > 0,
-                'branch': (last.branch.name if last and last.branch_id else
-                           lead.branch.name if lead.branch_id else ''),
-                'number': last.google_call_number if last else '',
-                'owner': lead.owner_summary,
-                'call_list': lead_calls,
-            })
-        page.object_list = rows
+    page = Paginator(rows_qs.select_related('branch', *lead_related).order_by('-occurred_at', '-id'),
+                     PAGE_SIZE).get_page(g.get('page'))
+    calls = list(page.object_list)
+    events, recordings = _call_events(calls)
+    for e in calls:
+        e.detail = _call_detail(e, events.get(e.pk), recordings)
+        e.caller_display = clean_caller_name(e.lead.name, e.lead.phone)
+    page.object_list = calls
 
     params = g.copy()
     params.pop('page', None)
@@ -267,12 +234,9 @@ def google_call_leads(request):
     date_params = params.copy()
     for k in ('range', 'date_from', 'date_to'):
         date_params.pop(k, None)
-    view_params = params.copy()
-    view_params.pop('view', None)
 
     return render(request, 'admin/google_call_leads.html', {
         'page': page,
-        'view_mode': view_mode,
         'kpi': kpi,
         'pills': [c for c in branch_cards if c['count']],
         'branch_cards': branch_cards,
@@ -289,7 +253,6 @@ def google_call_leads(request):
         'page_query': params.urlencode(),
         'pill_query': base_params.urlencode(),
         'date_query': date_params.urlencode(),
-        'view_query': view_params.urlencode(),
         'lead_url_name': 'admin_lead_detail' if user.is_admin_user else 'manager_lead_detail',
         'has_filters': bool(q or status_filter or kind or gbranch or active_range),
     })
@@ -301,13 +264,16 @@ def _csv_text(value):
     return f"'{text}" if text[:1] in ('=', '+', '-', '@') else text
 
 
+CSV_COLUMNS = ['Call time', 'Caller', 'Phone', 'Branch', 'Google number', 'Call type', 'Duration', 'Answered by',
+               'Recording', 'New/Repeat', 'Owner', 'Owner role', 'Lead status']
+
+
 def _export_csv(qs):
     resp = HttpResponse(content_type='text/csv; charset=utf-8')
     resp['Content-Disposition'] = f'attachment; filename="google_call_leads_{timezone.localdate().isoformat()}.csv"'
     resp.write('﻿')
     w = csv.writer(resp)
-    w.writerow(['Call time', 'Caller', 'Phone', 'Google number', 'Branch', 'New/Repeat', 'Lead ID',
-                'First source', 'Owner', 'Owner role', 'Lead status', 'Duration', 'Answered by'])
+    w.writerow(CSV_COLUMNS)
     rows = list(qs)
     events, recordings = _call_events(rows)
     for e in rows:
@@ -316,8 +282,9 @@ def _export_csv(qs):
         owner = lead.owner_summary
         w.writerow([
             timezone.localtime(e.occurred_at).strftime('%Y-%m-%d %H:%M'), _csv_text(clean_caller_name(lead.name, lead.phone)),
-            lead.phone, e.google_call_number, e.branch.name if e.branch_id else (lead.branch.name if lead.branch_id else ''),
-            'New' if e.is_new_lead else 'Repeat', lead.pk, lead.source, owner.get('name', ''), owner.get('kind', ''),
-            lead.get_status_display(), d['duration'], d['answered_by'],
+            lead.phone, e.branch.name if e.branch_id else (lead.branch.name if lead.branch_id else ''),
+            e.google_call_number, d['call_type'], d['duration'], d['answered_by'],
+            'Yes' if d['recording_id'] else '', 'New' if e.is_new_lead else 'Repeat',
+            _csv_text(owner.get('name', '')), owner.get('kind', ''), lead.get_status_display(),
         ])
     return resp
