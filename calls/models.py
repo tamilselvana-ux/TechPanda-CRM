@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from django.db import models
+from django.db.models.functions import Now
 from django.conf import settings
 from django.utils import timezone
 
@@ -221,3 +222,53 @@ class CallEvent(models.Model):
     def formatted_duration(self):
         minutes, seconds = divmod(int(self.duration_sec or 0), 60)
         return f"{minutes:02d}:{seconds:02d}"
+
+
+def normalize_google_number(raw) -> str:
+    """Last 10 digits of a phone number ('+91 98846 78282' -> '9884678282'); '' if fewer than 10."""
+    import re
+    digits = re.sub(r'\D', '', str(raw or ''))
+    return digits[-10:] if len(digits) >= 10 else ''
+
+
+def format_google_number(number) -> str:
+    """'9884678282' -> '+91 98846 78282' (the form stored on enquiries)."""
+    n = normalize_google_number(number)
+    return f"+91 {n[:5]} {n[5:]}" if n else ''
+
+
+class GoogleCallNumber(models.Model):
+    """
+    A Google Ads call-extension number, managed in Master Setup -> Google Call Numbers.
+    A call is a Google call only when it rang on one of these numbers: the Call Sync device (the staff
+    phone the SIM is in) + its SIM account id resolve to the number, and the number gives the branch.
+    """
+    number = models.CharField(max_length=10, unique=True, help_text="10 digits, e.g. 9884678282")
+    label = models.CharField(max_length=100, blank=True, default='', db_default='')
+    branch = models.ForeignKey('branches.Branch', on_delete=models.PROTECT, related_name='google_call_numbers')
+    device = models.ForeignKey(
+        CallDevice, on_delete=models.SET_NULL, null=True, blank=True, related_name='google_numbers',
+        help_text="Staff phone (Call Sync app) this SIM is in",
+    )
+    sim_account_id = models.CharField(
+        max_length=100, null=True, blank=True,
+        help_text="SIM account id the Call Sync app reports for this SIM (leave blank if the phone has one Google SIM)",
+    )
+    is_active = models.BooleanField(default=True, db_default=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_default=Now())
+    updated_at = models.DateTimeField(auto_now=True, db_default=Now())
+
+    class Meta:
+        ordering = ['branch__name', 'number']
+
+    def __str__(self):
+        return f"{self.formatted} ({self.branch.name})"
+
+    def save(self, *args, **kwargs):
+        self.number = normalize_google_number(self.number) or self.number
+        self.sim_account_id = (str(self.sim_account_id).strip() or None) if self.sim_account_id is not None else None
+        super().save(*args, **kwargs)
+
+    @property
+    def formatted(self) -> str:
+        return format_google_number(self.number)

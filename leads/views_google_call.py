@@ -4,7 +4,8 @@ from __future__ import annotations
 Google Call Leads page (admin/google-call-leads/): every call to a branch Google Call number, from
 LeadEnquiry(source='google_call'), including calls from people who are already leads.
 
-Layout: KPI strip, filter bar (date chips, search, lead status, New / Repeat), branch pills with a
+Only calls that rang on an ACTIVE GoogleCallNumber (Master Setup -> Google Call Numbers) are listed;
+the branch comes from the number. Layout: KPI strip, filter bar (date chips, search, lead status, New / Repeat), branch pills with a
 Google-number dropdown, and a table with ONE ROW PER CALL (latest first, 25 per page): call time, caller
 (name opens the Lead 360 drawer; phone with copy), branch, Google number, call type, duration, answered by,
 recording, New / Repeat, owner, lead status. No lead IDs on the page or in the CSV. Query count is flat:
@@ -27,7 +28,6 @@ DATE_RANGES = (('today', 'Today'), ('yesterday', 'Yesterday'), ('7d', '7 days'),
                ('custom', 'Custom'))
 _SOURCE_WORDS = {'google', 'website', 'web', 'ads', 'ad', 'google ads', 'gcall', 'call', 'google call', 'seo',
                  'google seo', 'lead', 'enquiry'}
-_PROVIDER_RE = re.compile(r'^gcall_(\d+)_(.+)_(\d{4}-\d\d-\d\d[T ].+)$')
 
 
 # ---------------------------------------------------------------- helpers
@@ -69,45 +69,9 @@ def _date_window(rng, date_from, date_to):
     return None, None, ''
 
 
-def _branch_q(bdata):
-    """Calls of one branch: its Google numbers, or (no number recorded) its branch name."""
-    stored = list(bdata['numbers']) + list(bdata['clean_numbers'])
-    name_q = Q()
-    for alias in [bdata['branch_name']] + list(bdata['aliases']):
-        name_q |= Q(branch__name__icontains=alias)
-    return Q(google_call_number__in=stored) | (Q(google_call_number='') & name_q)
-
-
 def _call_events(enquiries):
-    """{enquiry.id: CallEvent} for the given enquiries, plus {CallEvent.id: recording id}. 2 queries."""
-    from calls.models import CallEvent
-    from drive.models import CallRecording
-    lead_ids = {e.lead_id for e in enquiries}
-    if not lead_ids:
-        return {}, {}
-    by_key, by_lead = {}, {}
-    for ce in CallEvent.objects.filter(lead_id__in=lead_ids).select_related('telecaller'):
-        by_key[(ce.device_id, ce.raw_number, ce.started_at)] = ce
-        by_lead.setdefault(ce.lead_id, []).append(ce)
-    found = {}
-    for e in enquiries:
-        ce = None
-        m = _PROVIDER_RE.match(e.provider_event_id or '')
-        if m:
-            try:
-                started = datetime.fromisoformat(m.group(3))
-            except ValueError:
-                started = None
-            if started is not None:
-                ce = by_key.get((int(m.group(1)), m.group(2), started))
-        if ce is None:   # backfilled enquiries: the lead's call closest in time (within 15 minutes)
-            near = [c for c in by_lead.get(e.lead_id, []) if abs((c.started_at - e.occurred_at).total_seconds()) <= 900]
-            ce = min(near, key=lambda c: abs((c.started_at - e.occurred_at).total_seconds())) if near else None
-        if ce is not None:
-            found[e.pk] = ce
-    recordings = dict(CallRecording.objects.filter(call_event_id__in=[c.pk for c in found.values()])
-                      .order_by('call_event_id', '-id').values_list('call_event_id', 'id'))
-    return found, recordings
+    from calls.google_numbers import match_call_events
+    return match_call_events(enquiries)
 
 
 def _call_detail(e, ce, recordings):
@@ -123,10 +87,12 @@ def _call_detail(e, ce, recordings):
     who = ''
     if ce and ce.telecaller_id:
         who = ce.telecaller.get_full_name() or ce.telecaller.username
+    # Android stores the RING time as the duration of a missed / rejected call: never show it as talk time.
     minutes, seconds = divmod(duration, 60)
     return {
         'call_type': call_type,
-        'duration': f"{minutes}:{seconds:02d}" if duration else '-',
+        'duration': f"{minutes}:{seconds:02d}" if (duration and answered) else '-',
+        'ring_seconds': duration if not answered else 0,
         'answered_by': who if answered and who else '-',
         'rang_on': '' if answered else who,              # whose phone a missed call rang on
         'recording_id': recordings.get(ce.pk) if ce else None,
@@ -138,8 +104,9 @@ def google_call_leads(request):
     user = request.user
     if not (user.is_admin_user or user.is_sales_head_user or getattr(user, 'is_marketing_user', False)):
         raise PermissionDenied("Only Admin, Sales Head and Marketing can view Google Call leads.")
-    from .constants import ALL_GOOGLE_CALL_NUMBERS_MAP, GOOGLE_CALL_BRANCH_NUMBERS, clean_google_phone_digits
-    from .models import Lead, LeadStatus
+    from calls.google_numbers import active_numbers
+    from .constants import clean_google_phone_digits
+    from .models import LeadStatus
     from .models_enquiry import EnquirySource, LeadEnquiry
 
     g = request.GET
@@ -151,8 +118,15 @@ def google_call_leads(request):
     start, end, active_range = _date_window(g.get('range', '').strip(), g.get('date_from', '').strip(),
                                             g.get('date_to', '').strip())
 
+    # Only calls on an ACTIVE Google number; the number gives the branch.
+    numbers = active_numbers()
+    by_number = {n.number: n for n in numbers}
+    def stored_forms(nums):
+        return [v for n in nums for v in (n.number, n.formatted)]
+
     # Filters that apply to everything (pills show their counts under these).
-    base_qs = LeadEnquiry.objects.filter(source=EnquirySource.GOOGLE_CALL, lead__is_deleted=False)
+    base_qs = LeadEnquiry.objects.filter(source=EnquirySource.GOOGLE_CALL, lead__is_deleted=False,
+                                         google_call_number__in=stored_forms(numbers))
     if start:
         base_qs = base_qs.filter(occurred_at__gte=start)
     if end:
@@ -168,41 +142,33 @@ def google_call_leads(request):
             search |= Q(lead__phone__icontains=digits) | Q(lead__normalized_phone__icontains=digits)
         base_qs = base_qs.filter(search)
 
-    # Branch pills + per-number counts: ONE aggregate. Each call matches at most one branch.
-    branch_qs = {key: _branch_q(b) for key, b in GOOGLE_CALL_BRANCH_NUMBERS.items()}
-    any_branch = Q()
-    for bq in branch_qs.values():
-        any_branch |= bq
-    no_branch_q = ~any_branch
-    agg = {f'b_{k}': Count('id', filter=bq) for k, bq in branch_qs.items()}
-    agg.update({f'bb_{k}': Count('id', filter=bq & Q(google_call_number='')) for k, bq in branch_qs.items()})
-    agg['b_none'] = Count('id', filter=no_branch_q)
-    agg['bl_none'] = Count('lead_id', filter=no_branch_q, distinct=True)
-    for clean, info in ALL_GOOGLE_CALL_NUMBERS_MAP.items():
-        agg[f'n_{clean}'] = Count('id', filter=Q(google_call_number__in=[clean, info['formatted']]))
+    # Branch pills + per-number counts: ONE aggregate (a call belongs to its number's branch).
+    branches = {}
+    for n in numbers:
+        branches.setdefault(n.branch_id, {'key': str(n.branch_id), 'name': n.branch_name, 'numbers': []})['numbers'].append(n)
+    agg = {f'n_{n.number}': Count('id', filter=Q(google_call_number__in=[n.number, n.formatted])) for n in numbers}
     agg['all'] = Count('id')
     agg['all_leads'] = Count('lead_id', distinct=True)
     counts = base_qs.aggregate(**agg)
-
-    branch_cards = [{
-        'key': key, 'name': b['branch_name'], 'count': counts[f'b_{key}'], 'no_number': counts[f'bb_{key}'],
-        'numbers': [{'clean': c, 'formatted': b['numbers'][i], 'count': counts[f'n_{c}']}
-                    for i, c in enumerate(b['clean_numbers'])],
-    } for key, b in GOOGLE_CALL_BRANCH_NUMBERS.items()]
+    branch_cards = []
+    for b in sorted(branches.values(), key=lambda b: b['name'].lower()):
+        nums = [{'clean': n.number, 'formatted': n.formatted, 'label': n.label, 'count': counts[f'n_{n.number}']}
+                for n in b['numbers']]
+        branch_cards.append({'key': b['key'], 'name': b['name'], 'count': sum(x['count'] for x in nums), 'numbers': nums})
 
     # Branch / number selection (narrows the KPIs and the table, not the pills).
     rows_qs = base_qs
-    if number and number in ALL_GOOGLE_CALL_NUMBERS_MAP:
-        info = ALL_GOOGLE_CALL_NUMBERS_MAP[number]
-        rows_qs = rows_qs.filter(google_call_number__in=[number, info['formatted']])
-        gbranch = info['branch_key']
-    elif gbranch in branch_qs:
-        rows_qs, number = rows_qs.filter(branch_qs[gbranch]), ''
-    elif gbranch == 'none':
-        rows_qs, number = rows_qs.filter(no_branch_q), ''
+    card_by_key = {c['key']: c for c in branch_cards}
+    if number and number in by_number:
+        info = by_number[number]
+        rows_qs = rows_qs.filter(google_call_number__in=[info.number, info.formatted])
+        gbranch = str(info.branch_id)
+    elif gbranch in card_by_key:
+        rows_qs = rows_qs.filter(google_call_number__in=stored_forms(branches[int(gbranch)]['numbers']))
+        number = ''
     else:
         gbranch, number = '', ''
-    selected_card = next((c for c in branch_cards if c['key'] == gbranch), None)
+    selected_card = card_by_key.get(gbranch)
 
     # KPIs: ONE aggregate on the filtered calls.
     today_start = _local_day_start(timezone.localdate())
@@ -215,7 +181,7 @@ def google_call_leads(request):
     lead_related = ('lead', 'lead__branch', 'lead__assigned_telecaller', 'lead__assigned_counselor',
                     'lead__assigned_branch_head', 'lead__assigned_sales_head')
     if g.get('export') == 'csv':
-        return _export_csv(rows_qs.select_related('branch', *lead_related).order_by('-occurred_at', '-id'))
+        return _export_csv(rows_qs.select_related('branch', *lead_related).order_by('-occurred_at', '-id'), by_number)
 
     page = Paginator(rows_qs.select_related('branch', *lead_related).order_by('-occurred_at', '-id'),
                      PAGE_SIZE).get_page(g.get('page'))
@@ -224,6 +190,8 @@ def google_call_leads(request):
     for e in calls:
         e.detail = _call_detail(e, events.get(e.pk), recordings)
         e.caller_display = clean_caller_name(e.lead.name, e.lead.phone)
+        num = by_number.get(clean_google_phone_digits(e.google_call_number))
+        e.number_branch = num.branch_name if num else ''
     page.object_list = calls
 
     params = g.copy()
@@ -240,7 +208,6 @@ def google_call_leads(request):
         'kpi': kpi,
         'pills': [c for c in branch_cards if c['count']],
         'branch_cards': branch_cards,
-        'no_branch_card': {'count': counts['b_none'], 'leads': counts['bl_none']},
         'total': counts['all'],
         'total_leads': counts['all_leads'],
         'selected_card': selected_card,
@@ -268,12 +235,13 @@ CSV_COLUMNS = ['Call time', 'Caller', 'Phone', 'Branch', 'Google number', 'Call 
                'Recording', 'New/Repeat', 'Owner', 'Owner role', 'Lead status']
 
 
-def _export_csv(qs):
+def _export_csv(qs, by_number):
     resp = HttpResponse(content_type='text/csv; charset=utf-8')
     resp['Content-Disposition'] = f'attachment; filename="google_call_leads_{timezone.localdate().isoformat()}.csv"'
     resp.write('﻿')
     w = csv.writer(resp)
     w.writerow(CSV_COLUMNS)
+    from .constants import clean_google_phone_digits
     rows = list(qs)
     events, recordings = _call_events(rows)
     for e in rows:
@@ -282,7 +250,7 @@ def _export_csv(qs):
         owner = lead.owner_summary
         w.writerow([
             timezone.localtime(e.occurred_at).strftime('%Y-%m-%d %H:%M'), _csv_text(clean_caller_name(lead.name, lead.phone)),
-            lead.phone, e.branch.name if e.branch_id else (lead.branch.name if lead.branch_id else ''),
+            lead.phone, getattr(by_number.get(clean_google_phone_digits(e.google_call_number)), 'branch_name', ''),
             e.google_call_number, d['call_type'], d['duration'], d['answered_by'],
             'Yes' if d['recording_id'] else '', 'New' if e.is_new_lead else 'Repeat',
             _csv_text(owner.get('name', '')), owner.get('kind', ''), lead.get_status_display(),

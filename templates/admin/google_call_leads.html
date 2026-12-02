@@ -125,9 +125,6 @@
       {% for c in pills %}
       <a class="gc-pill {% if gbranch == c.key %}active{% endif %}" href="?{% if pill_query %}{{ pill_query }}&{% endif %}gbranch={{ c.key }}" data-testid="pill-{{ c.key }}">{{ c.name }} <b>{{ c.count }}</b></a>
       {% endfor %}
-      {% if no_branch_card.count %}
-      <a class="gc-pill {% if gbranch == 'none' %}active{% endif %}" href="?{% if pill_query %}{{ pill_query }}&{% endif %}gbranch=none" data-testid="pill-none" title="Calls with no Google number and no branch">No branch <b>{{ no_branch_card.count }}</b></a>
-      {% endif %}
     </div>
     {% if selected_card and selected_card.numbers %}
     <form method="get" class="gc-numbar" data-testid="gc-number-select">
@@ -163,10 +160,10 @@
               <a href="{% url lead_url_name ld.pk %}" class="gc-caller" data-open-360="{{ ld.pk }}" title="Open Lead 360" data-testid="gc-caller-link">{{ enq.caller_display }}</a><br>
               <span class="gc-mono">{{ ld.phone }}</span><button type="button" class="gc-copy" data-copy="{{ ld.phone }}" title="Copy phone" aria-label="Copy phone">Copy</button>
             </td>
-            <td data-label="Branch">{% if enq.branch %}{{ enq.branch.name }}{% elif ld.branch %}{{ ld.branch.name }}{% else %}<span class="gc-sub">No branch</span>{% endif %}</td>
+            <td data-label="Branch">{{ enq.number_branch|default:"-" }}</td>
             <td data-label="Google no.">{% if enq.google_call_number %}<span class="gc-num">{{ enq.google_call_number }}</span>{% else %}<span class="gc-sub">-</span>{% endif %}</td>
             <td data-label="Call type">{% if d.call_type == 'Incoming' %}<span class="gc-badge incoming">Incoming</span>{% elif d.call_type == 'Missed' %}<span class="gc-badge missed"{% if d.rang_on %} title="Rang on {{ d.rang_on }}'s phone"{% endif %}>Missed</span>{% else %}<span class="gc-sub">-</span>{% endif %}</td>
-            <td data-label="Duration">{{ d.duration }}</td>
+            <td data-label="Duration">{% if d.ring_seconds %}<span class="gc-sub" title="Rang for {{ d.ring_seconds }} s, not answered">- <small>(rang {{ d.ring_seconds }}s)</small></span>{% else %}{{ d.duration }}{% endif %}</td>
             <td data-label="Answered by">{{ d.answered_by }}</td>
             <td data-label="Recording">{% if d.recording_id %}<audio controls preload="none" src="{% url 'drive_stream_recording' d.recording_id %}" data-testid="gc-recording"></audio>{% else %}<span class="gc-sub">-</span>{% endif %}</td>
             <td data-label="Enquiry">{% if enq.is_new_lead %}<span class="gc-badge new" title="This call created the lead">New</span>{% else %}<span class="gc-badge repeat" title="Already a lead (first source: {{ ld.source|default:'unknown' }})">Repeat</span>{% endif %}</td>

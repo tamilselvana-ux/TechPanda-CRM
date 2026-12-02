@@ -1,0 +1,89 @@
+{% extends 'base.html' %}
+{% block title %}Google Call Numbers - DigiPanda CRM{% endblock %}
+
+{% block content %}
+<style>
+  .gn-wrap { display: flex; flex-direction: column; gap: 14px; padding-bottom: 96px; }
+  .gn-card { background: var(--tp-surface-card); border: 1px solid var(--tp-surface-border); border-radius: var(--tp-radius-lg, 12px); padding: 14px 16px; }
+  .gn-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: end; }
+  .gn-form label { display: block; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; color: var(--tp-text-muted); margin-bottom: 3px; }
+  .gn-form .errorlist, .gn-errors { color: #b91c1c; font-size: 0.78rem; margin: 2px 0 0; padding: 0; list-style: none; }
+  table.gn-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+  .gn-table th { text-align: left; font-size: 0.72rem; text-transform: uppercase; color: var(--tp-text-muted); padding: 8px 10px; border-bottom: 1px solid var(--tp-surface-border); white-space: nowrap; }
+  .gn-table td { padding: 9px 10px; border-bottom: 1px solid var(--tp-surface-border); vertical-align: middle; }
+  .gn-num { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; }
+  .gn-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; }
+  .gn-on { background: #dcfce7; color: #15803d; }
+  .gn-off { background: #f1f5f9; color: #64748b; }
+  .gn-warn { background: #fef3c7; color: #b45309; }
+  .gn-sub { color: var(--tp-text-muted); font-size: 0.76rem; }
+  .gn-muted td { opacity: 0.6; }
+  @media (max-width: 767.98px) {
+    .gn-table thead { display: none; }
+    .gn-table, .gn-table tbody, .gn-table tr, .gn-table td { display: block; width: 100%; }
+    .gn-table tr { border-bottom: 1px solid var(--tp-surface-border); padding: 6px 0; }
+    .gn-table td { border: 0; padding: 3px 4px; }
+  }
+</style>
+
+<div class="gn-wrap" data-testid="google-numbers-page">
+  <div>
+    <h1 style="margin: 0; font-size: 1.4rem; font-weight: 800;">Google Call Numbers</h1>
+    <p class="gn-sub" style="margin: 4px 0 0; font-size: 0.86rem;">
+      A call is a Google call only when it rings on one of these active numbers: the staff phone (Call Sync app) and its SIM
+      tell which number was called, and the number gives the branch. Calls on other SIMs are normal calls.
+    </p>
+  </div>
+
+  {% if unmapped %}
+  <div class="gn-card" style="border-color: #fcd34d; background: #fffbeb;" data-testid="gn-unmapped-warning">
+    <strong>{{ unmapped }} active number{{ unmapped|pluralize }} {{ unmapped|pluralize:"has,have" }} no phone assigned.</strong>
+    Calls to {{ unmapped|pluralize:"it,them" }} cannot be recognised until you choose the phone (and SIM account id if that phone has two SIMs).
+  </div>
+  {% endif %}
+
+  <div class="gn-card">
+    <h2 style="font-size: 1rem; font-weight: 800; margin: 0 0 10px;">Add a number</h2>
+    <form method="post" class="gn-form" data-testid="gn-add-form" novalidate>
+      {% csrf_token %}
+      {% if form.non_field_errors %}<ul class="gn-errors" style="grid-column: 1 / -1;">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+      <div><label for="{{ form.number.id_for_label }}">Number</label>{{ form.number }}{{ form.number.errors }}</div>
+      <div><label for="{{ form.label.id_for_label }}">Label</label>{{ form.label }}{{ form.label.errors }}</div>
+      <div><label for="{{ form.branch.id_for_label }}">Branch</label>{{ form.branch }}{{ form.branch.errors }}</div>
+      <div><label for="{{ form.device.id_for_label }}">Phone (Call Sync)</label>{{ form.device }}{{ form.device.errors }}</div>
+      <div><label for="{{ form.sim_account_id.id_for_label }}">SIM account id</label>{{ form.sim_account_id }}{{ form.sim_account_id.errors }}</div>
+      <div style="display: flex; gap: 10px; align-items: center;">
+        <label style="margin: 0; display: inline-flex; gap: 6px; align-items: center; text-transform: none; font-size: 0.85rem;">{{ form.is_active }} Active</label>
+        <button type="submit" class="btn btn-primary btn-sm" data-testid="gn-add">Add number</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="gn-card" style="padding: 0; overflow-x: auto;">
+    <table class="gn-table" data-testid="gn-table">
+      <thead><tr><th>Number</th><th>Label</th><th>Branch</th><th>Phone (Call Sync)</th><th>SIM</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {% for n in numbers %}
+        <tr class="{% if not n.is_active %}gn-muted{% endif %}" data-testid="gn-row-{{ n.pk }}">
+          <td class="gn-num">{{ n.formatted }}</td>
+          <td>{{ n.label|default:"-" }}</td>
+          <td>{{ n.branch.name }}</td>
+          <td>{% if n.device %}{{ n.device.user.get_full_name|default:n.device.user.username }}<br><span class="gn-sub">{{ n.device.user.username }}{% if n.device.google_sim %} &middot; app SIM {{ n.device.google_sim }}{% endif %}</span>{% else %}<span class="gn-badge gn-warn">Not assigned</span>{% endif %}</td>
+          <td>{{ n.sim_account_id|default:"-" }}</td>
+          <td>{% if n.is_active %}<span class="gn-badge gn-on">Active</span>{% else %}<span class="gn-badge gn-off">Inactive</span>{% endif %}</td>
+          <td style="white-space: nowrap; text-align: right;">
+            <a href="{% url 'google_call_number_edit' n.pk %}" class="btn btn-sm btn-outline-secondary" data-testid="gn-edit-{{ n.pk }}">Edit</a>
+            <form method="post" action="{% url 'google_call_number_toggle' n.pk %}" style="display: inline;">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-sm {% if n.is_active %}btn-outline-danger{% else %}btn-outline-primary{% endif %}" data-testid="gn-toggle-{{ n.pk }}">{% if n.is_active %}Deactivate{% else %}Activate{% endif %}</button>
+            </form>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="7" class="gn-sub" style="text-align: center; padding: 24px;">No Google numbers yet. Add the first one above.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

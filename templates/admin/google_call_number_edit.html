@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% block title %}Edit Google Call Number - DigiPanda CRM{% endblock %}
+
+{% block content %}
+<div style="max-width: 640px; padding-bottom: 96px;" data-testid="google-number-edit">
+  <p style="margin: 0 0 6px;"><a href="{% url 'google_call_numbers' %}">Google Call Numbers</a></p>
+  <h1 style="margin: 0 0 12px; font-size: 1.35rem; font-weight: 800;">Edit {{ obj.formatted }}</h1>
+  <form method="post" style="display: flex; flex-direction: column; gap: 12px; background: var(--tp-surface-card); border: 1px solid var(--tp-surface-border); border-radius: var(--tp-radius-lg, 12px); padding: 16px;">
+    {% csrf_token %}
+    {% if form.non_field_errors %}<ul style="color: #b91c1c; margin: 0; padding-left: 18px;">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+    {% for field in form %}
+      {% if field.name == 'is_active' %}
+      <label style="display: inline-flex; gap: 8px; align-items: center;">{{ field }} Active</label>
+      {% else %}
+      <div>
+        <label for="{{ field.id_for_label }}" style="display: block; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; color: var(--tp-text-muted); margin-bottom: 3px;">{{ field.label }}</label>
+        {{ field }}
+        {% if field.help_text %}<div style="font-size: 0.76rem; color: var(--tp-text-muted); margin-top: 2px;">{{ field.help_text }}</div>{% endif %}
+        {% if field.errors %}<div style="color: #b91c1c; font-size: 0.78rem;">{{ field.errors|join:" " }}</div>{% endif %}
+      </div>
+      {% endif %}
+    {% endfor %}
+    <div style="display: flex; gap: 8px;">
+      <button type="submit" class="btn btn-primary" data-testid="gn-save">Save</button>
+      <a href="{% url 'google_call_numbers' %}" class="btn btn-secondary">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

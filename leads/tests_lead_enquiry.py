@@ -239,9 +239,14 @@ class LeadOwnerSummaryTests(TestCase):
 
 
 class GoogleCallCardsAddUpTests(TestCase):
-    """All = sum of branch pills + No branch; per branch: numbers + calls without a number = branch."""
+    """
+    No GoogleCallNumber rows yet -> the hard-coded numbers are the fallback. Only calls on a known number
+    count (no "No branch" card); All = sum of the branch pills; a branch = the sum of its numbers.
+    """
 
     def setUp(self):
+        from calls.models import GoogleCallNumber
+        GoogleCallNumber.objects.all().delete()
         self.tn, _ = Branch.objects.get_or_create(name="T. Nagar", defaults={"status": "Active"})
         self.vel, _ = Branch.objects.get_or_create(name="Velachery", defaults={"status": "Active"})
         self.admin = User.objects.create_user(username="cards_admin", password="x", role=UserRole.ADMIN)
@@ -249,33 +254,28 @@ class GoogleCallCardsAddUpTests(TestCase):
         mk = lambda phone, **kw: Lead.objects.create(name="Card test", phone=phone, source="Google Call", **kw)
         l1, l2, l3, l4 = mk("9840077001", branch=self.tn), mk("9840077002", branch=self.vel), mk("9840077003"), mk("9840077004")
         E = lambda lead, **kw: LeadEnquiry.objects.create(lead=lead, source=EnquirySource.GOOGLE_CALL, occurred_at=now, **kw)
-        E(l1, google_call_number="+91 98846 78282", branch=self.tn, provider_event_id="c1")    # T. Nagar by number
+        E(l1, google_call_number="+91 98846 78282", branch=self.tn, provider_event_id="c1")    # T. Nagar number
         E(l1, google_call_number="+91 89258 75467", branch=self.tn, provider_event_id="c2")    # T. Nagar 2nd number
-        E(l2, branch=self.vel, provider_event_id="c3")                                        # Velachery by name, no number
-        E(l3, provider_event_id="c4")                                                         # no number, no branch
-        E(l4, provider_event_id="c5")                                                         # no number, no branch
-        E(l4, provider_event_id="c6")                                                         # repeat call, same lead
+        E(l2, branch=self.vel, provider_event_id="c3")                                        # no number: not counted
+        E(l3, provider_event_id="c4")                                                         # no number: not counted
+        E(l4, provider_event_id="c5")
+        E(l4, google_call_number="+91 98846 78383", provider_event_id="c6")                    # Velachery number
 
-    def test_cards_add_up_and_no_branch_card(self):
+    def test_fallback_numbers_cards_add_up_no_branch_card(self):
         self.client.force_login(self.admin)
         resp = self.client.get(reverse("google_call_leads"))
         ctx = resp.context
-        self.assertEqual(ctx["total"], 6)
-        self.assertEqual(ctx["no_branch_card"], {"count": 3, "leads": 2})
-        self.assertEqual(sum(c["count"] for c in ctx["branch_cards"]) + ctx["no_branch_card"]["count"], ctx["total"])
-        cards = {c["key"]: c for c in ctx["branch_cards"]}
-        self.assertEqual(cards["t_nagar"]["count"], 2)
-        self.assertEqual([n["count"] for n in cards["t_nagar"]["numbers"]], [1, 1])
-        self.assertEqual(cards["velachery"]["count"], 1)
-        self.assertEqual(cards["velachery"]["no_number"], 1)
+        self.assertEqual(ctx["total"], 3)
+        self.assertNotIn("no_branch_card", ctx)
+        self.assertEqual(sum(c["count"] for c in ctx["pills"]), ctx["total"])
+        cards = {c["name"]: c for c in ctx["branch_cards"]}
+        self.assertEqual(cards["T. Nagar"]["count"], 2)
+        self.assertEqual([n["count"] for n in cards["T. Nagar"]["numbers"]], [1, 1])
+        self.assertEqual(cards["Velachery"]["count"], 1)
         for c in ctx["branch_cards"]:
-            self.assertEqual(sum(n["count"] for n in c["numbers"]) + c["no_number"], c["count"], c["key"])
-        self.assertContains(resp, "No branch")
+            self.assertEqual(sum(n["count"] for n in c["numbers"]), c["count"], c["name"])
+        self.assertNotContains(resp, "No branch")
         self.assertNotContains(resp, "No number recorded")
-
-        resp = self.client.get(reverse("google_call_leads"), {"gbranch": "none", "view": "calls"})
-        self.assertEqual(len(resp.context["page"].object_list), 3)
-        self.assertEqual(resp.context["gbranch"], "none")
 
 
 def _owner_rows(branch, n, start=0):
