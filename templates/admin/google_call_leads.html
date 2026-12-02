@@ -3,157 +3,284 @@
 
 {% block content %}
 <style>
-  .gc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-bottom: 20px; }
-  .gc-card { display: block; text-decoration: none; color: inherit; background: #fff; border: 1px solid #e2e8f0; border-left: 4px solid #93c5fd; border-radius: 12px; padding: 12px 14px; transition: box-shadow 0.15s ease, transform 0.15s ease; }
-  .gc-card:hover { box-shadow: 0 4px 10px -2px rgba(37, 99, 235, 0.18); transform: translateY(-1px); }
-  .gc-card.active { border: 2px solid #2563eb; border-left-width: 4px; background: #eff6ff; }
-  .gc-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  .gc-card-name { font-weight: 700; font-size: 0.92rem; }
-  .gc-card-count { font-weight: 800; font-size: 1.35rem; color: #2563eb; }
-  .gc-num { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 6px; padding: 3px 8px; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.78rem; font-weight: 600; color: #1d4ed8; background: #f1f5f9; text-decoration: none; }
-  .gc-num:hover, .gc-num.active { background: #dbeafe; }
-  .gc-num-count { color: #475569; font-family: inherit; }
-  .gc-badge { display: inline-flex; align-items: center; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; border-radius: 4px; padding: 2px 7px; font-size: 0.775rem; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; }
-  .gc-label { font-size: 0.8rem; font-weight: 700; color: var(--tp-text-muted); text-transform: uppercase; margin-bottom: 4px; display: block; }
-  .gc-sub { margin-top: 2px; font-size: 0.74rem; color: var(--tp-text-muted); }
-  .gc-new { background: #dcfce7; color: #15803d; }
-  .gc-repeat { background: #fef3c7; color: #b45309; }
+  .gc-wrap { display: flex; flex-direction: column; gap: 14px; }
+  .gc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .gc-head h1 { margin: 0; font-size: 1.4rem; font-weight: 800; color: var(--tp-text-primary); }
+  .gc-head p { margin: 4px 0 0; color: var(--tp-text-muted); font-size: 0.86rem; }
+
+  .gc-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .gc-kpi { background: var(--tp-surface-card); border: 1px solid var(--tp-surface-border); border-radius: var(--tp-radius-md, 10px); padding: 10px 14px; box-shadow: var(--tp-shadow-sm); }
+  .gc-kpi-label { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--tp-text-muted); }
+  .gc-kpi-value { font-size: 1.35rem; font-weight: 800; color: var(--tp-text-primary); margin-top: 2px; }
+  .gc-kpi-value small { font-size: 0.8rem; font-weight: 600; color: var(--tp-text-muted); }
+
+  .gc-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--tp-surface-card); border: 1px solid var(--tp-surface-border); border-radius: var(--tp-radius-md, 10px); padding: 10px 12px; }
+  .gc-chip { display: inline-flex; align-items: center; padding: 5px 11px; border-radius: var(--tp-radius-full, 999px); border: 1px solid var(--tp-surface-border); background: var(--tp-surface-bg); color: var(--tp-text-secondary); font-size: 0.8rem; font-weight: 600; text-decoration: none; white-space: nowrap; cursor: pointer; }
+  .gc-chip:hover { border-color: var(--tp-primary-400); color: var(--tp-primary-600); }
+  .gc-chip.active { background: var(--tp-primary-600); border-color: var(--tp-primary-600); color: #fff; }
+  .gc-filters .form-control, .gc-filters .form-select { height: 32px; font-size: 0.84rem; padding: 4px 10px; border-radius: var(--tp-radius-sm, 6px); width: auto; }
+  .gc-filters .gc-search { flex: 1 1 200px; min-width: 160px; }
+  .gc-custom { display: none; gap: 6px; align-items: center; }
+  .gc-custom.open { display: inline-flex; }
+  .gc-sep { width: 1px; height: 22px; background: var(--tp-surface-border); }
+
+  .gc-pills { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: thin; }
+  .gc-pill { flex: 0 0 auto; display: inline-flex; gap: 6px; align-items: center; padding: 6px 12px; border-radius: var(--tp-radius-full, 999px); border: 1px solid var(--tp-surface-border); background: var(--tp-surface-card); color: var(--tp-text-primary); font-size: 0.84rem; font-weight: 600; text-decoration: none; white-space: nowrap; }
+  .gc-pill b { color: var(--tp-primary-600); font-weight: 800; }
+  .gc-pill.active { background: var(--tp-primary-50, #eff6ff); border-color: var(--tp-primary-600); box-shadow: 0 0 0 1px var(--tp-primary-600) inset; }
+  .gc-numbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 0.82rem; color: var(--tp-text-muted); }
+  .gc-numbar select { height: 30px; font-size: 0.82rem; width: auto; }
+
+  .gc-card { background: var(--tp-surface-card); border: 1px solid var(--tp-surface-border); border-radius: var(--tp-radius-lg, 12px); overflow: hidden; }
+  .gc-tabletools { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--tp-surface-border); }
+  .gc-toggle { display: inline-flex; border: 1px solid var(--tp-surface-border); border-radius: var(--tp-radius-sm, 6px); overflow: hidden; }
+  .gc-toggle a { padding: 5px 12px; font-size: 0.8rem; font-weight: 700; text-decoration: none; color: var(--tp-text-secondary); background: var(--tp-surface-bg); }
+  .gc-toggle a.active { background: var(--tp-primary-600); color: #fff; }
+  .gc-scroll { max-height: 70vh; overflow: auto; }
+  table.gc-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+  .gc-table thead th { position: sticky; top: 0; z-index: 2; background: var(--tp-surface-bg); color: var(--tp-text-muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.03em; text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--tp-surface-border); white-space: nowrap; }
+  .gc-table td { padding: 9px 10px; border-bottom: 1px solid var(--tp-surface-border-subtle, var(--tp-surface-border)); vertical-align: top; color: var(--tp-text-primary); }
+  .gc-row { cursor: pointer; }
+  .gc-row:hover td { background: var(--tp-surface-card-hover); }
+  .gc-row .gc-caret { display: inline-block; width: 12px; color: var(--tp-text-muted); transition: transform 0.15s ease; }
+  .gc-row.open .gc-caret { transform: rotate(90deg); }
+  .gc-detail td { background: var(--tp-surface-bg); padding: 0 10px 10px 34px; }
+  .gc-detail[hidden] { display: none; }
+  .gc-calls { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  .gc-calls td, .gc-calls th { padding: 6px 8px; border-bottom: 1px dashed var(--tp-surface-border); text-align: left; }
+  .gc-calls th { color: var(--tp-text-muted); font-size: 0.7rem; text-transform: uppercase; }
+  .gc-calls audio { height: 28px; max-width: 220px; }
+  .gc-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; }
+  .gc-num { display: inline-block; padding: 1px 7px; border-radius: 4px; background: var(--tp-primary-50, #eff6ff); color: var(--tp-primary-700, #1d4ed8); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.76rem; font-weight: 600; white-space: nowrap; }
+  .gc-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; white-space: nowrap; }
+  .gc-badge.calls { background: var(--tp-primary-50, #eff6ff); color: var(--tp-primary-700, #1d4ed8); }
+  .gc-badge.new { background: #dcfce7; color: #15803d; }
+  .gc-badge.repeat { background: #fef3c7; color: #b45309; }
+  .gc-badge.status { background: var(--tp-surface-bg); color: var(--tp-text-secondary); border: 1px solid var(--tp-surface-border); }
+  .gc-copy { border: 0; background: none; color: var(--tp-text-muted); cursor: pointer; padding: 0 4px; font-size: 0.75rem; }
+  .gc-copy:hover { color: var(--tp-primary-600); }
+  .gc-sub { color: var(--tp-text-muted); font-size: 0.74rem; }
+  .gc-empty { text-align: center; padding: 40px 16px; color: var(--tp-text-muted); }
+  .gc-empty strong { display: block; color: var(--tp-text-primary); font-size: 1rem; margin-bottom: 4px; }
+  .gc-pager { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 12px; font-size: 0.84rem; color: var(--tp-text-muted); }
+  .gc-loading { opacity: 0.55; pointer-events: none; transition: opacity 0.15s ease; }
+
+  @media (max-width: 767.98px) {
+    .gc-wrap { padding-bottom: 96px; }   /* keep the floating CRM Assistant button off the last card */
+    .gc-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .gc-sep { display: none; }
+    .gc-scroll { max-height: none; }
+    table.gc-table thead { display: none; }
+    table.gc-table, .gc-table tbody, .gc-table tr, .gc-table td { display: block; width: 100%; }
+    .gc-table tr.gc-row, .gc-table tr.gc-callrow { border-bottom: 1px solid var(--tp-surface-border); padding: 8px 4px; }
+    .gc-table td { border: 0; padding: 3px 10px; }
+    .gc-table td[data-label]::before { content: attr(data-label); display: inline-block; min-width: 96px; color: var(--tp-text-muted); font-size: 0.72rem; text-transform: uppercase; }
+    .gc-detail td { padding: 0 10px 10px; }
+    .gc-calls thead { display: none; }
+    .gc-calls tr, .gc-calls td { display: block; border: 0; padding: 2px 0; }
+    .gc-calls tr { border-bottom: 1px dashed var(--tp-surface-border); padding: 6px 0; }
+  }
 </style>
 
-<div class="page-header">
-  <div class="page-title-group">
-    <h1>Google Call Leads</h1>
-    <p>Every call to a branch Google Call number, including calls from people who are already leads. Click a branch or a number to filter.</p>
-  </div>
-</div>
+<div class="gc-wrap" id="gcPage" data-testid="google-call-page">
 
-<div class="gc-grid">
-  <a href="?{% if q %}q={{ q|urlencode }}&{% endif %}{% if status_filter %}status={{ status_filter|urlencode }}&{% endif %}{% if date_from %}date_from={{ date_from }}&{% endif %}{% if date_to %}date_to={{ date_to }}{% endif %}" class="gc-card {% if not gbranch %}active{% endif %}">
-    <div class="gc-card-head">
-      <span class="gc-card-name">All branches</span>
-      <span class="gc-card-count" title="Calls">{{ total }}</span>
+  <div class="gc-head">
+    <div>
+      <h1>Google Call Leads</h1>
+      <p>Every call to a branch Google Call number, including callers who are already leads.</p>
     </div>
-    <div class="gc-sub">calls · {{ total_leads }} unique lead{{ total_leads|pluralize }}</div>
-  </a>
-  {% for b in branch_cards %}
-  <div class="gc-card {% if gbranch == b.key %}active{% endif %}">
-    <a href="?gbranch={{ b.key }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if status_filter %}&status={{ status_filter|urlencode }}{% endif %}{% if date_from %}&date_from={{ date_from }}{% endif %}{% if date_to %}&date_to={{ date_to }}{% endif %}" style="text-decoration: none; color: inherit;" title="All {{ b.name }} Google Call leads">
-      <div class="gc-card-head">
-        <span class="gc-card-name">{{ b.name }}</span>
-        <span class="gc-card-count" title="Calls">{{ b.count }}</span>
-      </div>
-      <div class="gc-sub">calls · {{ b.leads }} unique lead{{ b.leads|pluralize }}</div>
-    </a>
-    {% for n in b.numbers %}
-    <a href="?number={{ n.clean }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if status_filter %}&status={{ status_filter|urlencode }}{% endif %}{% if date_from %}&date_from={{ date_from }}{% endif %}{% if date_to %}&date_to={{ date_to }}{% endif %}" class="gc-num {% if number == n.clean %}active{% endif %}" title="{{ n.count }} call{{ n.count|pluralize }} from {{ n.leads }} lead{{ n.leads|pluralize }} to {{ n.formatted }}">
-      <span>{{ n.formatted }}</span><span class="gc-num-count">{{ n.count }} / {{ n.leads }}</span>
-    </a>
-    {% endfor %}
-    {% if b.no_number %}
-    <div class="gc-num" style="color: var(--tp-text-muted); background: transparent; font-family: inherit;" title="Calls matched to {{ b.name }} by branch name; the receiving phone gave no Google number">
-      <span>No number recorded</span><span class="gc-num-count">{{ b.no_number }}</span>
-    </div>
-    {% endif %}
+    <a class="btn btn-sm btn-outline-primary" href="?{% if page_query %}{{ page_query }}&{% endif %}export=csv" data-testid="gc-export-csv">Export CSV</a>
   </div>
-  {% endfor %}
-  <a href="?gbranch=none{% if q %}&q={{ q|urlencode }}{% endif %}{% if status_filter %}&status={{ status_filter|urlencode }}{% endif %}{% if date_from %}&date_from={{ date_from }}{% endif %}{% if date_to %}&date_to={{ date_to }}{% endif %}" class="gc-card {% if gbranch == 'none' %}active{% endif %}" style="border-left-color: #cbd5e1;" title="Calls with no Google number and no branch (e.g. from phones whose user has no branch)">
-    <div class="gc-card-head">
-      <span class="gc-card-name">No branch</span>
-      <span class="gc-card-count" title="Calls">{{ no_branch_card.count }}</span>
-    </div>
-    <div class="gc-sub">calls · {{ no_branch_card.leads }} unique lead{{ no_branch_card.leads|pluralize }}</div>
-  </a>
-</div>
 
-<div class="filter-card" style="margin-bottom: 20px; padding: 16px 20px;">
-  <form method="get" style="display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap;">
+  <div class="gc-kpis" data-testid="gc-kpis">
+    <div class="gc-kpi"><div class="gc-kpi-label">Total calls</div><div class="gc-kpi-value" data-testid="kpi-total">{{ kpi.total }}</div></div>
+    <div class="gc-kpi"><div class="gc-kpi-label">Unique callers</div><div class="gc-kpi-value" data-testid="kpi-unique">{{ kpi.unique }}</div></div>
+    <div class="gc-kpi"><div class="gc-kpi-label">New / Repeat</div><div class="gc-kpi-value" data-testid="kpi-new-repeat">{{ kpi.new }} <small>new</small> &middot; {{ kpi.repeat }} <small>repeat</small></div></div>
+    <div class="gc-kpi"><div class="gc-kpi-label">Today's calls</div><div class="gc-kpi-value" data-testid="kpi-today">{{ kpi.today }}</div></div>
+  </div>
+
+  <form method="get" class="gc-filters" id="gcFilters" data-testid="gc-filters">
     {% if number %}<input type="hidden" name="number" value="{{ number }}">{% elif gbranch %}<input type="hidden" name="gbranch" value="{{ gbranch }}">{% endif %}
-    <div style="flex: 2; min-width: 200px;">
-      <label class="gc-label">Search</label>
-      <input type="text" name="q" value="{{ q }}" class="form-control" placeholder="Name, phone, email, Google number...">
-    </div>
-    <div style="flex: 1.2; min-width: 150px;">
-      <label class="gc-label">CRM Status</label>
-      <select name="status" class="form-select" onchange="this.form.submit()" style="border-radius: 8px;">
-        <option value="">All Statuses</option>
-        {% for val, label in lead_statuses %}
-        <option value="{{ val }}" {% if status_filter == val %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-      </select>
-    </div>
-    <div style="flex: 1; min-width: 130px;">
-      <label class="gc-label">Date From</label>
-      <input type="date" name="date_from" value="{{ date_from }}" class="form-control" style="border-radius: 8px;">
-    </div>
-    <div style="flex: 1; min-width: 130px;">
-      <label class="gc-label">Date To</label>
-      <input type="date" name="date_to" value="{{ date_to }}" class="form-control" style="border-radius: 8px;">
-    </div>
-    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-      <button type="submit" class="btn btn-primary" style="padding: 7px 18px; font-weight: 600;">Filter</button>
-      <a href="{% url 'google_call_leads' %}" class="btn btn-secondary" style="padding: 7px 14px;">Reset</a>
-    </div>
+    {% if view_mode == 'calls' %}<input type="hidden" name="view" value="calls">{% endif %}
+    {% for key, label in date_ranges %}
+      {% if key == 'custom' %}
+      <button type="button" class="gc-chip {% if active_range == 'custom' %}active{% endif %}" data-testid="chip-custom" onclick="document.getElementById('gcCustom').classList.toggle('open')">{{ label }}</button>
+      {% else %}
+      <a class="gc-chip {% if active_range == key %}active{% endif %}" data-testid="chip-{{ key }}" href="?{% if date_query %}{{ date_query }}&{% endif %}range={{ key }}">{{ label }}</a>
+      {% endif %}
+    {% endfor %}
+    <span class="gc-custom {% if active_range == 'custom' %}open{% endif %}" id="gcCustom">
+      <input type="date" name="date_from" value="{{ date_from }}" class="form-control" aria-label="From date">
+      <input type="date" name="date_to" value="{{ date_to }}" class="form-control" aria-label="To date">
+      <button type="submit" class="btn btn-sm btn-primary">Apply</button>
+    </span>
+    <span class="gc-sep"></span>
+    <input type="search" name="q" value="{{ q }}" class="form-control gc-search" placeholder="Search name, phone or Google number" data-testid="gc-search">
+    <select name="status" class="form-select" onchange="this.form.submit()" aria-label="Lead status" data-testid="gc-status">
+      <option value="">All statuses</option>
+      {% for val, label in lead_statuses %}<option value="{{ val }}" {% if status_filter == val %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <select name="kind" class="form-select" onchange="this.form.submit()" aria-label="New or repeat" data-testid="gc-kind">
+      <option value="">New + Repeat</option>
+      <option value="new" {% if kind == 'new' %}selected{% endif %}>New only</option>
+      <option value="repeat" {% if kind == 'repeat' %}selected{% endif %}>Repeat only</option>
+    </select>
+    {% if active_range and active_range != 'custom' %}<input type="hidden" name="range" value="{{ active_range }}">{% endif %}
+    {% if has_filters %}<a href="{% url 'google_call_leads' %}" class="btn btn-sm btn-link" data-testid="gc-reset">Reset</a>{% endif %}
   </form>
 
-  {% if gbranch or q or status_filter or date_from or date_to %}
-  <div style="margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--tp-surface-border, #e2e8f0); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 0.78rem;">
-    <span style="font-weight: 700; color: var(--tp-text-muted);">Active Filters:</span>
-    {% if selected_number_display %}<span class="badge" style="background: #dbeafe; color: #1d4ed8; padding: 5px 10px; border-radius: 6px;">Number: {{ selected_number_display }} ({{ selected_branch_name }})</span>
-    {% elif selected_branch_name %}<span class="badge" style="background: #fef3c7; color: #b45309; padding: 5px 10px; border-radius: 6px;">Branch: {{ selected_branch_name }}</span>{% endif %}
-    {% if status_filter %}<span class="badge" style="background: #ede9fe; color: #6d28d9; padding: 5px 10px; border-radius: 6px;">Status: {{ status_filter }}</span>{% endif %}
-    {% if date_from or date_to %}<span class="badge" style="background: #dcfce7; color: #15803d; padding: 5px 10px; border-radius: 6px;">Date: {{ date_from|default:"Earliest" }} &rarr; {{ date_to|default:"Today" }}</span>{% endif %}
-    {% if q %}<span class="badge" style="background: #e0f2fe; color: #0369a1; padding: 5px 10px; border-radius: 6px;">Search: {{ q }}</span>{% endif %}
-    <a href="{% url 'google_call_leads' %}" style="color: #dc2626; text-decoration: underline; margin-left: 6px;">Clear All</a>
+  <div>
+    <div class="gc-pills" data-testid="gc-pills">
+      <a class="gc-pill {% if not gbranch %}active{% endif %}" href="?{{ pill_query }}" data-testid="pill-all">All <b>{{ total }}</b></a>
+      {% for c in pills %}
+      <a class="gc-pill {% if gbranch == c.key %}active{% endif %}" href="?{% if pill_query %}{{ pill_query }}&{% endif %}gbranch={{ c.key }}" data-testid="pill-{{ c.key }}">{{ c.name }} <b>{{ c.count }}</b></a>
+      {% endfor %}
+      {% if no_branch_card.count %}
+      <a class="gc-pill {% if gbranch == 'none' %}active{% endif %}" href="?{% if pill_query %}{{ pill_query }}&{% endif %}gbranch=none" data-testid="pill-none" title="Calls with no Google number and no branch">No branch <b>{{ no_branch_card.count }}</b></a>
+      {% endif %}
+    </div>
+    {% if selected_card and selected_card.numbers %}
+    <form method="get" class="gc-numbar" data-testid="gc-number-select">
+      {% for k, v in request.GET.items %}{% if k != 'number' and k != 'gbranch' and k != 'page' %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endif %}{% endfor %}
+      <label for="gcNumber">Google number</label>
+      <select id="gcNumber" name="number" class="form-select" onchange="if(!this.value){this.name='gbranch';this.value='{{ selected_card.key }}';}this.form.submit()">
+        <option value="">All {{ selected_card.name }} numbers</option>
+        {% for n in selected_card.numbers %}
+        <option value="{{ n.clean }}" {% if number == n.clean %}selected{% endif %}>{{ n.formatted }} &middot; {{ n.count }} call{{ n.count|pluralize }}</option>
+        {% endfor %}
+      </select>
+    </form>
+    {% endif %}
   </div>
-  {% endif %}
-</div>
 
-<div class="crm-card">
-  <div class="crm-card-body" style="padding: 12px 24px;">
+  <div class="gc-card" id="gcResults">
+    <div class="gc-tabletools">
+      <div class="gc-toggle" role="tablist" data-testid="gc-view-toggle">
+        <a href="?{{ view_query }}" class="{% if view_mode == 'caller' %}active{% endif %}" data-testid="view-caller">Group by caller</a>
+        <a href="?{% if view_query %}{{ view_query }}&{% endif %}view=calls" class="{% if view_mode == 'calls' %}active{% endif %}" data-testid="view-calls">All calls</a>
+      </div>
+      <span class="gc-sub">{{ page.paginator.count }} {% if view_mode == 'caller' %}caller{{ page.paginator.count|pluralize }}{% else %}call{{ page.paginator.count|pluralize }}{% endif %} &middot; latest first</span>
+    </div>
+
     {% if page.object_list %}
-    <div class="table-responsive">
-      <table class="crm-table" style="width: 100%;">
-        <thead>
-          <tr>
-            <th>Call time</th>
-            <th>Caller</th>
-            <th>Google Call No</th>
-            <th>Branch</th>
-            <th>Enquiry</th>
-            <th>Lead</th>
-            <th>Owner</th>
-            <th>Lead status</th>
+    <div class="gc-scroll">
+      <table class="gc-table" data-testid="gc-table">
+        {% if view_mode == 'caller' %}
+        <thead><tr>
+          <th>Caller</th><th>Calls</th><th>Last call</th><th>Branch</th><th>Google number</th><th>Enquiry</th><th>Lead</th><th>Owner</th><th>Status</th>
+        </tr></thead>
+        <tbody>
+          {% for r in page.object_list %}
+          <tr class="gc-row" data-testid="gc-caller-row" data-target="gcd{{ r.lead.pk }}" tabindex="0" aria-expanded="false">
+            <td data-label="Caller"><span class="gc-caret">&#9656;</span> <strong>{{ r.caller }}</strong><br>
+              <span class="gc-mono">{{ r.lead.phone }}</span><button type="button" class="gc-copy" data-copy="{{ r.lead.phone }}" title="Copy phone" aria-label="Copy phone">Copy</button></td>
+            <td data-label="Calls"><span class="gc-badge calls">{{ r.calls }} call{{ r.calls|pluralize }}</span></td>
+            <td data-label="Last call" style="white-space: nowrap;">{{ r.last_call|date:"d M, h:i A" }}</td>
+            <td data-label="Branch">{{ r.branch|default:"No branch" }}</td>
+            <td data-label="Google no.">{% if r.number %}<span class="gc-num">{{ r.number }}</span>{% else %}<span class="gc-sub">-</span>{% endif %}</td>
+            <td data-label="Enquiry">{% if r.is_new %}<span class="gc-badge new" title="The first call created this lead">New</span>{% else %}<span class="gc-badge repeat" title="Already a lead before calling">Repeat</span>{% endif %}</td>
+            <td data-label="Lead" style="white-space: nowrap;"><a href="{% url lead_url_name r.lead.pk %}" onclick="event.stopPropagation()">#{{ r.lead.pk }}</a><br><span class="gc-sub">{{ r.lead.source|default:"-" }}</span></td>
+            <td data-label="Owner">{% with o=r.owner %}{{ o.name }}{% if o.kind and o.kind != 'Pool' %}<br><span class="gc-sub">{{ o.kind }}</span>{% endif %}{% endwith %}</td>
+            <td data-label="Status"><span class="gc-badge status">{{ r.lead.get_status_display }}</span></td>
           </tr>
-        </thead>
+          <tr class="gc-detail" id="gcd{{ r.lead.pk }}" hidden data-testid="gc-caller-calls">
+            <td colspan="9">
+              <table class="gc-calls">
+                <thead><tr><th>Time</th><th>Number called</th><th>Duration</th><th>Recording</th><th>Answered by</th></tr></thead>
+                <tbody>
+                  {% for c in r.call_list %}
+                  <tr>
+                    <td>{{ c.time|date:"d M Y, h:i A" }}</td>
+                    <td>{% if c.number %}<span class="gc-num">{{ c.number }}</span>{% else %}-{% endif %}</td>
+                    <td>{{ c.duration }}</td>
+                    <td>{% if c.recording_id %}<audio controls preload="none" src="{% url 'drive_stream_recording' c.recording_id %}"></audio>{% else %}<span class="gc-sub">-</span>{% endif %}</td>
+                    <td>{{ c.answered_by }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        {% else %}
+        <thead><tr>
+          <th>Call time</th><th>Caller</th><th>Google number</th><th>Branch</th><th>Enquiry</th><th>Lead</th><th>Owner</th><th>Duration</th><th>Answered by</th><th>Status</th>
+        </tr></thead>
         <tbody>
           {% for enq in page.object_list %}{% with ld=enq.lead %}
-          <tr>
-            <td style="white-space: nowrap;">{{ enq.occurred_at|date:"d M Y, h:i A" }}</td>
-            <td><strong>{{ ld.name|default:"—" }}</strong><br><a href="tel:{{ ld.phone }}" style="font-family: monospace; font-size: 0.85rem;">{{ ld.phone|default:"—" }}</a></td>
-            <td>{% if enq.google_call_number %}<span class="gc-badge">{{ enq.google_call_number }}</span>{% else %}<span style="color: #cbd5e1;">—</span>{% endif %}</td>
-            <td>{% if enq.branch %}{{ enq.branch.name }}{% elif ld.branch %}{{ ld.branch.name }}{% else %}<span style="color: var(--text-muted);">No branch</span>{% endif %}</td>
-            <td>{% if enq.is_new_lead %}<span class="badge gc-new" title="This call created the lead">New</span>{% else %}<span class="badge gc-repeat" title="Caller was already a lead (first source: {{ ld.source|default:'unknown' }})">Repeat</span>{% endif %}</td>
-            <td style="white-space: nowrap;"><a href="{% url lead_url_name ld.pk %}" style="font-weight: 600;">#{{ ld.pk }}</a>{% if not enq.is_new_lead and ld.source %}<br><span style="color: var(--text-muted); font-size: 0.75rem;">first: {{ ld.source }}</span>{% endif %}</td>
-            <td style="font-size: 0.85rem;">{% with o=ld.owner_summary %}{% if o.kind and o.kind != 'Pool' %}{{ o.name }}<br><span style="color: var(--text-muted); font-size: 0.75rem;">{{ o.kind }}</span>{% else %}<span style="color: var(--text-muted);"{% if o.title %} title="{{ o.title }}"{% endif %}>{{ o.name }}</span>{% endif %}{% endwith %}</td>
-            <td><span class="badge" style="background: #f1f5f9; color: #334155;">{{ ld.get_status_display }}</span></td>
+          <tr class="gc-callrow" data-testid="gc-call-row">
+            <td data-label="Call time" style="white-space: nowrap;">{{ enq.occurred_at|date:"d M Y, h:i A" }}</td>
+            <td data-label="Caller"><strong>{{ enq.caller_display }}</strong><br><span class="gc-mono">{{ ld.phone }}</span><button type="button" class="gc-copy" data-copy="{{ ld.phone }}" title="Copy phone" aria-label="Copy phone">Copy</button></td>
+            <td data-label="Google no.">{% if enq.google_call_number %}<span class="gc-num">{{ enq.google_call_number }}</span>{% else %}<span class="gc-sub">-</span>{% endif %}</td>
+            <td data-label="Branch">{% if enq.branch %}{{ enq.branch.name }}{% elif ld.branch %}{{ ld.branch.name }}{% else %}<span class="gc-sub">No branch</span>{% endif %}</td>
+            <td data-label="Enquiry">{% if enq.is_new_lead %}<span class="gc-badge new">New</span>{% else %}<span class="gc-badge repeat" title="First source: {{ ld.source|default:'unknown' }}">Repeat</span>{% endif %}</td>
+            <td data-label="Lead" style="white-space: nowrap;"><a href="{% url lead_url_name ld.pk %}">#{{ ld.pk }}</a><br><span class="gc-sub">{{ ld.source|default:"-" }}</span></td>
+            <td data-label="Owner">{% with o=ld.owner_summary %}{{ o.name }}{% if o.kind and o.kind != 'Pool' %}<br><span class="gc-sub">{{ o.kind }}</span>{% endif %}{% endwith %}</td>
+            <td data-label="Duration">{{ enq.detail.duration }}{% if enq.detail.recording_id %}<br><audio controls preload="none" src="{% url 'drive_stream_recording' enq.detail.recording_id %}"></audio>{% endif %}</td>
+            <td data-label="Answered by">{{ enq.detail.answered_by }}</td>
+            <td data-label="Status"><span class="gc-badge status">{{ ld.get_status_display }}</span></td>
           </tr>
           {% endwith %}{% endfor %}
         </tbody>
+        {% endif %}
       </table>
     </div>
     {% if page.has_other_pages %}
-    <div style="display: flex; gap: 8px; justify-content: center; padding: 14px 0; align-items: center;">
-      {% if page.has_previous %}<a class="btn btn-sm btn-secondary" href="?page={{ page.previous_page_number }}{% if page_query %}&{{ page_query }}{% endif %}">&larr; Previous</a>{% endif %}
-      <span style="font-size: 0.85rem; font-weight: 600; color: var(--tp-text-muted); padding: 0 10px;">Page {{ page.number }} of {{ page.paginator.num_pages }} ({{ page.paginator.count }} calls)</span>
-      {% if page.has_next %}<a class="btn btn-sm btn-secondary" href="?page={{ page.next_page_number }}{% if page_query %}&{{ page_query }}{% endif %}">Next &rarr;</a>{% endif %}
+    <div class="gc-pager" data-testid="gc-pager">
+      {% if page.has_previous %}<a class="btn btn-sm btn-outline-secondary" href="?page={{ page.previous_page_number }}{% if page_query %}&{{ page_query }}{% endif %}">Previous</a>{% endif %}
+      <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+      {% if page.has_next %}<a class="btn btn-sm btn-outline-secondary" href="?page={{ page.next_page_number }}{% if page_query %}&{{ page_query }}{% endif %}">Next</a>{% endif %}
     </div>
     {% endif %}
     {% else %}
-    <div style="text-align: center; color: var(--text-muted); padding: 32px 16px;">
-      <p style="margin: 0;">No Google Call enquiries match these filters.</p>
-      <p style="margin: 4px 0 0; font-size: 0.8rem;">Enquiries from before this page used the enquiry log can be added with <code>python manage.py backfill_lead_enquiries</code> (dry run by default).</p>
+    <div class="gc-empty" data-testid="gc-empty">
+      <strong>No calls for this filter</strong>
+      Try another date range or branch{% if has_filters %}, or <a href="{% url 'google_call_leads' %}">reset the filters</a>{% endif %}.
     </div>
     {% endif %}
   </div>
 </div>
+
+<script>
+(function () {
+  var page = document.getElementById('gcPage');
+  if (!page) return;
+  // Expand / collapse a caller's calls.
+  function toggle(row) {
+    var detail = document.getElementById(row.getAttribute('data-target'));
+    if (!detail) return;
+    var open = detail.hasAttribute('hidden');
+    if (open) { detail.removeAttribute('hidden'); } else { detail.setAttribute('hidden', ''); }
+    row.classList.toggle('open', open);
+    row.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  page.addEventListener('click', function (ev) {
+    var copy = ev.target.closest('.gc-copy');
+    if (copy) {
+      ev.stopPropagation();
+      var text = copy.getAttribute('data-copy') || '';
+      if (navigator.clipboard) { navigator.clipboard.writeText(text).then(function () { copy.textContent = 'Copied'; setTimeout(function () { copy.textContent = 'Copy'; }, 1200); }); }
+      return;
+    }
+    if (ev.target.closest('a, audio, button, select, input')) return;
+    var row = ev.target.closest('.gc-row');
+    if (row) toggle(row);
+  });
+  page.addEventListener('keydown', function (ev) {
+    var row = ev.target.closest && ev.target.closest('.gc-row');
+    if (row && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); toggle(row); }
+  });
+  // Loading state while a filter / pill / page link navigates.
+  var results = document.getElementById('gcResults');
+  page.addEventListener('click', function (ev) {
+    var a = ev.target.closest('a.gc-chip, a.gc-pill, .gc-toggle a, .gc-pager a');
+    if (a && results) results.classList.add('gc-loading');
+  });
+  var forms = page.querySelectorAll('form');
+  for (var i = 0; i < forms.length; i++) {
+    forms[i].addEventListener('submit', function () { if (results) results.classList.add('gc-loading'); });
+  }
+})();
+</script>
 {% endblock %}
