@@ -140,7 +140,7 @@ class GoogleCallPageTests(TestCase):
         self.assertEqual(Lead.objects.filter(phone__endswith="9840033001").count(), 1)
 
         self.client.force_login(self.admin)
-        resp = self.client.get(reverse("google_call_leads"))
+        resp = self.client.get(reverse("google_call_leads"), {"view": "calls"})   # one row per call
         self.assertEqual(resp.status_code, 200)
         rows = list(resp.context["page"].object_list)
         self.assertEqual(len(rows), 1)
@@ -154,10 +154,10 @@ class GoogleCallPageTests(TestCase):
 
         # Date filter is on the call date, not the lead's creation date.
         d = timezone.localtime(row.occurred_at).date().isoformat()
-        resp = self.client.get(reverse("google_call_leads"), {"date_from": d, "date_to": d})
+        resp = self.client.get(reverse("google_call_leads"), {"date_from": d, "date_to": d, "view": "calls"})
         self.assertEqual(len(resp.context["page"].object_list), 1)
         today = timezone.localdate().isoformat()
-        resp = self.client.get(reverse("google_call_leads"), {"date_from": today, "date_to": today})
+        resp = self.client.get(reverse("google_call_leads"), {"date_from": today, "date_to": today, "view": "calls"})
         self.assertEqual(len(resp.context["page"].object_list), 0)
 
 
@@ -239,7 +239,7 @@ class LeadOwnerSummaryTests(TestCase):
 
 
 class GoogleCallCardsAddUpTests(TestCase):
-    """All = sum of branch cards + No branch; per branch: numbers + 'no number recorded' = card."""
+    """All = sum of branch pills + No branch; per branch: numbers + calls without a number = branch."""
 
     def setUp(self):
         self.tn, _ = Branch.objects.get_or_create(name="T. Nagar", defaults={"status": "Active"})
@@ -271,10 +271,11 @@ class GoogleCallCardsAddUpTests(TestCase):
         for c in ctx["branch_cards"]:
             self.assertEqual(sum(n["count"] for n in c["numbers"]) + c["no_number"], c["count"], c["key"])
         self.assertContains(resp, "No branch")
+        self.assertNotContains(resp, "No number recorded")
 
-        resp = self.client.get(reverse("google_call_leads"), {"gbranch": "none"})
+        resp = self.client.get(reverse("google_call_leads"), {"gbranch": "none", "view": "calls"})
         self.assertEqual(len(resp.context["page"].object_list), 3)
-        self.assertContains(resp, "Branch: No branch")
+        self.assertEqual(resp.context["gbranch"], "none")
 
 
 def _owner_rows(branch, n, start=0):
