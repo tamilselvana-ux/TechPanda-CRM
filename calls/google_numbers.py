@@ -3,8 +3,9 @@ from __future__ import annotations
 """
 Google Call numbers: which calls are Google calls, and which branch they belong to.
 
-A call is a Google call only when it rang on an ACTIVE GoogleCallNumber: the Call Sync device (the staff
-phone) + the call's SIM account id resolve to the number, and the number gives the branch. Never the
+A call is a Google call only when it rang on an ACTIVE GoogleCallNumber. App v1.3+ sends the receiving
+number with every call: that number decides (device / SIM mapping ignored). Older apps: the Call Sync device
+(the staff phone) + the call's SIM account id resolve to the number, and the number gives the branch. Never the
 receiver's branch. If the device has exactly one active number, that number is used even when the SIM id is
 missing (or the number has no SIM id set). Anything else is a normal call (no Google enquiry).
 
@@ -76,6 +77,15 @@ def resolve_google_number(device, sim_account_id):
         if not sim or not only.sim_account_id:
             return only
     return None
+
+
+def resolve_receiving_number(receiving_number):
+    """App v1.3+: the active GoogleCallNumber with this 10-digit number, or None (not a Google call)."""
+    from .models import GoogleCallNumber, normalize_google_number
+    number = normalize_google_number(receiving_number)
+    if not number:
+        return None
+    return GoogleCallNumber.objects.filter(number=number, is_active=True).select_related('branch').first()
 
 
 def match_call_events(enquiries):

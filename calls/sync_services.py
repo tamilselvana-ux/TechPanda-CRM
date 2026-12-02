@@ -136,10 +136,25 @@ def add_lead_note(lead, text, user=None):
     Lead.objects.filter(pk=lead.pk).update(notes=lead.notes, updated_at=timezone.now())
 
 
-def device_for_user(user, app_version="", google_sim=None):
+def parse_google_numbers_header(value) -> str:
+    """'98846 78282, +919884678383' -> '9884678282,9884678383' (valid 10-digit numbers, unique, in order)."""
+    from .models import normalize_google_number
+    out = []
+    for part in str(value or '').split(','):
+        n = normalize_google_number(part)
+        if n and n not in out:
+            out.append(n)
+    return ','.join(out)[:255]
+
+
+def device_for_user(user, app_version="", google_sim=None, google_numbers=None):
     device, _ = CallDevice.objects.get_or_create(user=user)
     fields = ["last_seen_at"]
     device.last_seen_at = timezone.now()
+    if google_numbers is not None:          # app v1.3+: the Google numbers of this phone's SIMs
+        device.reported_numbers = parse_google_numbers_header(google_numbers)
+        device.reported_numbers_at = device.last_seen_at
+        fields += ["reported_numbers", "reported_numbers_at"]
     if app_version and device.app_version != app_version[:20]:
         device.app_version = app_version[:20]
         fields.append("app_version")
@@ -211,7 +226,18 @@ def _parse_call(item):
         "duration_sec": max(0, int(item.get("duration_sec") or 0)),
         "sim_account_id": str(item.get("sim_account_id") or "")[:100],
         "contact_name": str(item.get("contact_name") or "").strip()[:150],
+        # app v1.3+: the 10-digit Google number of the SIM the call rang on ('' = not sent / old app)
+        "receiving_number": _receiving_number(item),
     }
+
+
+def _receiving_number(item):
+    """Normalised receiving_number; a value that is sent but not a phone number stays non-empty ('?')."""
+    from .models import normalize_google_number
+    raw = str(item.get("receiving_number") or "").strip()
+    if not raw:
+        return ""
+    return normalize_google_number(raw) or "?"
 
 
 def _call_note(event, author):
@@ -288,7 +314,7 @@ def ingest_calls(device, calls):
     """Google Ads number calls from the phone's call log. Returns a summary dict for the app."""
     result = {"created": 0, "duplicates": 0, "new_leads": 0, "skipped_cutoff": 0, "not_google": 0, "errors": []}
     on_missed = conf.get("ON_MISSED_CALL")
-    from .google_numbers import phones_mapped, resolve_google_number
+    from .google_numbers import phones_mapped, resolve_google_number, resolve_receiving_number
     use_number_table = phones_mapped()   # until a phone is assigned: old receiver-branch behaviour
     on_missed = import_string(on_missed) if on_missed else None
     receiver = device.user
@@ -320,10 +346,20 @@ def ingest_calls(device, calls):
             result["duplicates"] += 1
             continue
 
-        # Which Google number did this ring on? Device + SIM -> GoogleCallNumber -> branch (never the
-        # receiver's branch). Unresolved -> a normal call: keep the CallEvent, no Google enquiry.
-        gnum = resolve_google_number(device, data.get("sim_account_id")) if use_number_table else None
-        if use_number_table and gnum is None:
+        # Which Google number did this ring on?
+        #  * app v1.3+ sends receiving_number: that number -> active GoogleCallNumber -> branch (device / SIM
+        #    mapping and the receiver's branch are ignored); not an active Google number -> normal call;
+        #  * older apps: device + SIM -> GoogleCallNumber -> branch (never the receiver's branch).
+        # Unresolved -> a normal call: keep the CallEvent, no Google enquiry, no new lead.
+        if data["receiving_number"]:
+            gnum = resolve_receiving_number(data["receiving_number"])
+            treat_as_google = gnum is not None
+            if data["receiving_number"] == "?":
+                data["receiving_number"] = ""
+        else:
+            gnum = resolve_google_number(device, data.get("sim_account_id")) if use_number_table else None
+            treat_as_google = not (use_number_table and gnum is None)
+        if not treat_as_google:
             try:
                 with transaction.atomic():
                     CallEvent.objects.create(
@@ -376,6 +412,7 @@ def ingest_calls(device, calls):
                         "device_id": device.id,
                         "receiver_id": receiver.pk,
                         "google_number_id": gnum.pk if gnum is not None else None,
+                        "receiving_number": data["receiving_number"],
                     },
                 )
                 lead = intake_res.lead

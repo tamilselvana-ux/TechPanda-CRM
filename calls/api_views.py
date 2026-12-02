@@ -2,7 +2,8 @@
 REST API for the CRM Call Sync Android app (unchanged paths and payloads, so app v1.1+ works as-is):
 
     POST /api/auth/token/             username + password -> {"token", "name"}
-    POST /api/calls/ingest/           {"calls": [{number, call_type, timestamp_ms, duration_sec, sim_account_id, contact_name}]}
+    POST /api/calls/ingest/           {"calls": [{number, call_type, timestamp_ms, duration_sec, sim_account_id, contact_name,
+                                                  receiving_number (v1.3+)}]}, header X-Google-Numbers (v1.3+)
     POST /api/call-recordings/upload/ multipart: audio_file, device_file_id, phone_number, direction,
                                       duration_seconds, call_started_at
 """
@@ -23,10 +24,11 @@ MAX_CALLS_PER_REQUEST = 500
 
 
 def _app_meta(request):
-    """Optional headers the app sends: X-App-Version, X-Google-Sim."""
+    """Optional headers the app sends: X-App-Version, X-Google-Sim, X-Google-Numbers (v1.3+, comma list)."""
     return {
         "app_version": request.headers.get("X-App-Version", ""),
         "google_sim": request.headers.get("X-Google-Sim"),
+        "google_numbers": request.headers.get("X-Google-Numbers"),
     }
 
 
