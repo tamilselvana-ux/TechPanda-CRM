@@ -105,7 +105,7 @@ class SoftDeleteHiddenTests(TestCase):
     def test_restore_brings_lead_back(self):
         self.client.force_login(self.admin)
         # (the Deleted Leads page itself has no template on main - reported separately)
-        r = self.client.post(reverse('reports_restore_lead', args=[self.deleted.pk]))
+        r = self.client.post(reverse('reports_restore_lead', args=[self.deleted.pk]), HTTP_X_REQUESTED_WITH='XMLHttpRequest')
         self.assertEqual(r.status_code, 200)
         self.assertTrue(Lead.objects.filter(pk=self.deleted.pk).exists())
 
@@ -222,3 +222,64 @@ class FirstSourceStaysTests(TestCase):
         self.assertFalse(enq.is_new_lead)
         from leads.models_enquiry import enquiry_source_for
         self.assertEqual(enq.source, enquiry_source_for('Google SEO'))
+
+
+class DeletedLeadsPageTests(TestCase):
+    """reports/deleted/: admin-only list + Restore (POST); restore endpoint admin/superadmin only."""
+
+    def setUp(self):
+        self.admin = User.objects.create_user(username='dl_admin', password='x', role=UserRole.ADMIN, is_staff=True)
+        self.sh = User.objects.create_user(username='dl_sh', password='x', role=UserRole.SALES_HEAD)
+        self.tc = User.objects.create_user(username='dl_tc', password='x', role=UserRole.TELECALLER)
+        self.lead = Lead.objects.create(name='Gone Zq Lead', phone='9840094001', source='Google Sheets')
+        Lead.objects.filter(pk=self.lead.pk).update(
+            is_deleted=True, deleted_at=timezone.now(),
+            custom_fields={'sheet_duplicate_cleanup': {'reason': 'Duplicate of lead #7 created by Google Sheet connection #1'}})
+        Lead.objects.create(name='Alive Zq Lead', phone='9840094002', source='Website')
+
+    def test_admin_sees_list_with_reason_and_restore_button(self):
+        self.client.force_login(self.admin)
+        resp = self.client.get(reverse('reports_deleted'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'Gone Zq Lead')
+        self.assertContains(resp, '9840094001')
+        self.assertContains(resp, 'Google Sheets')
+        self.assertContains(resp, 'Duplicate of lead #7 created by Google Sheet connection #1')
+        self.assertContains(resp, f'data-testid="restore-lead-{self.lead.pk}"')
+        self.assertContains(resp, 'method="post"')
+        self.assertNotContains(resp, 'Alive Zq Lead')
+
+    def test_non_admins_cannot_open_the_page(self):
+        for user in (self.sh, self.tc):
+            self.client.force_login(user)
+            resp = self.client.get(reverse('reports_deleted'))
+            self.assertNotEqual(resp.status_code, 200, user.username)
+            self.assertNotIn(b'Gone Zq Lead', resp.content)
+
+    def test_restore_admin_only(self):
+        url = reverse('reports_restore_lead', args=[self.lead.pk])
+        for user in (self.sh, self.tc):
+            self.client.force_login(user)
+            self.assertEqual(self.client.post(url).status_code, 403, user.username)
+            self.assertTrue(Lead.all_objects.get(pk=self.lead.pk).is_deleted)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(url).status_code, 405)                          # POST only
+        resp = self.client.post(url)                                                     # page form POST
+        self.assertRedirects(resp, reverse('reports_deleted'), fetch_redirect_response=False)
+        self.assertTrue(Lead.objects.filter(pk=self.lead.pk).exists())
+
+    def test_restore_json_and_superadmin(self):
+        sup = User.objects.create_user(username='dl_super', password='x', role=UserRole.SUPERADMIN)
+        self.client.force_login(sup)
+        resp = self.client.post(reverse('reports_restore_lead', args=[self.lead.pk]), HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()['status'], 'success')
+
+    def test_restore_refused_when_number_now_belongs_to_another_lead(self):
+        Lead.all_objects.filter(pk=self.lead.pk).update(normalized_phone=None)           # released by intake
+        Lead.objects.create(name='New Owner Zq', phone='9840094001', source='Website')
+        self.client.force_login(self.admin)
+        resp = self.client.post(reverse('reports_restore_lead', args=[self.lead.pk]), HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        self.assertEqual(resp.status_code, 409)
+        self.assertIn('now belongs to another lead', resp.json()['message'])
+        self.assertTrue(Lead.all_objects.get(pk=self.lead.pk).is_deleted)

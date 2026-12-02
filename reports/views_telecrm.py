@@ -13,6 +13,7 @@ from django.conf import settings
 from django.core.paginator import Paginator
 
 from accounts.models import User, UserRole
+from accounts.permissions import admin_required
 from leads.models import Lead, LeadStatus
 from calls.models import CallHistory
 from reports.models import SavedReport, ReportExportJob
@@ -496,11 +497,27 @@ def unmark_duplicate_api(request):
         return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
 
 
-@login_required
+def _deleted_reason(lead) -> str:
+    """Why a lead was soft-deleted: the clean-up command's note, else who merged / deleted it."""
+    cf = lead.custom_fields if isinstance(lead.custom_fields, dict) else {}
+    marker = cf.get('sheet_duplicate_cleanup')
+    if isinstance(marker, dict) and marker.get('reason'):
+        return str(marker['reason'])
+    if lead.deleted_by_id:
+        who = lead.deleted_by.get_full_name() or lead.deleted_by.username
+        return f"Deleted / merged as duplicate by {who}"
+    return ''
+
+
+def _is_admin(user) -> bool:
+    return bool(user.is_superuser or user.role in (UserRole.ADMIN, UserRole.SUPERADMIN))
+
+
+@admin_required
 def deleted_leads_view(request):
     """
-    Renders soft-deleted leads with search, filter, and who/when metadata.
-    Provides Restore and Permanent Delete actions.
+    Admin-only list of soft-deleted leads (hidden everywhere else): name, phone, source, deleted at,
+    reason, and a Restore button (POST).
     """
     search_query = request.GET.get('q', '').strip()
     status_filter = request.GET.get('status', '').strip()
@@ -517,9 +534,11 @@ def deleted_leads_view(request):
     if status_filter:
         deleted_qs = deleted_qs.filter(status=status_filter)
 
-    paginator = Paginator(deleted_qs.order_by('-deleted_at'), 50)
+    paginator = Paginator(deleted_qs.order_by('-deleted_at', '-id'), 50)
     page_number = request.GET.get('page', 1)
     page_obj = paginator.get_page(page_number)
+    for lead in page_obj:
+        lead.deleted_reason = _deleted_reason(lead)
 
     all_statuses = [choice[0] for choice in LeadStatus.choices]
 
@@ -529,7 +548,8 @@ def deleted_leads_view(request):
         'search_query': search_query,
         'status_filter': status_filter,
         'all_statuses': all_statuses,
-        'is_admin': request.user.role in [UserRole.SUPERADMIN, UserRole.ADMIN, UserRole.SALES_HEAD],
+        'is_admin': _is_admin(request.user),
+        'total_deleted': paginator.count,
     }
     return render(request, 'reports/deleted.html', context)
 
@@ -538,14 +558,34 @@ def deleted_leads_view(request):
 @require_POST
 def restore_lead_api(request, lead_id):
     """
-    Restores a soft-deleted lead to active lists.
+    Restores a soft-deleted lead to active lists. Admin / Superadmin only (403 otherwise).
+    The page's plain form POST gets a redirect back to Deleted Leads; fetch() gets JSON.
     """
+    wants_json = request.headers.get('x-requested-with') == 'XMLHttpRequest' or         'application/json' in request.headers.get('accept', '')
+
+    def reply(status, message, code=200):
+        if wants_json:
+            return JsonResponse({'status': status, 'message': message}, status=code)
+        (messages.success if status == 'success' else messages.error)(request, message)
+        return redirect('reports_deleted')
+
+    if not _is_admin(request.user):
+        return JsonResponse({'status': 'error', 'message': 'Permission denied. Admin only.'}, status=403)
     lead = get_object_or_404(Lead.all_objects, id=lead_id)
+    if not lead.is_deleted:
+        return reply('success', f'Lead #{lead.id} ({lead.name}) is already active.')
+    from django.db import IntegrityError, transaction
     lead.is_deleted = False
     lead.deleted_at = None
     lead.deleted_by = None
-    lead.save()
-    return JsonResponse({'status': 'success', 'message': f'Lead #{lead.id} ({lead.name}) restored successfully'})
+    try:
+        with transaction.atomic():
+            lead.save()
+    except IntegrityError:
+        holder = Lead.objects.filter(normalized_phone=lead.normalized_phone).exclude(pk=lead.pk).first()
+        where = f" (lead #{holder.pk} {holder.name})" if holder else ''
+        return reply('error', f'Lead #{lead.id} not restored: its number now belongs to another lead{where}.', 409)
+    return reply('success', f'Lead #{lead.id} ({lead.name}) restored successfully')
 
 
 @login_required

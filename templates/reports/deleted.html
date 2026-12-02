@@ -1,0 +1,64 @@
+{% extends 'base.html' %}
+
+{% block title %}Deleted Leads - TechPanda CRM{% endblock %}
+
+{% block content %}
+<div class="tp-reports-container" style="max-width: 1200px; margin: 0 auto; padding: 20px 16px;" data-testid="deleted-leads-page">
+
+  <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 12px;">
+    <div>
+      <h1 style="font-size: 1.45rem; font-weight: 800; margin: 0;">Deleted Leads</h1>
+      <p style="margin: 4px 0 0; color: #64748b; font-size: 0.85rem;">
+        {{ total_deleted }} soft-deleted lead{{ total_deleted|pluralize }}. They are hidden from every list, count and report until restored.
+      </p>
+    </div>
+    <form method="get" style="display: flex; gap: 8px; flex-wrap: wrap;" data-testid="deleted-leads-search">
+      <input type="text" name="q" value="{{ search_query }}" placeholder="Name, phone or email" class="form-control form-control-sm" style="min-width: 200px;">
+      <button type="submit" class="btn btn-sm btn-outline-secondary">Search</button>
+    </form>
+  </div>
+
+  <div style="overflow-x: auto;">
+    <table class="table table-sm table-hover align-middle" data-testid="deleted-leads-table">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Phone</th>
+          <th>Source</th>
+          <th>Deleted at</th>
+          <th>Reason</th>
+          <th class="text-end">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for lead in leads %}
+        <tr data-testid="deleted-lead-row-{{ lead.pk }}">
+          <td>#{{ lead.pk }} {{ lead.name }}</td>
+          <td>{{ lead.phone }}</td>
+          <td>{{ lead.source|default:"-" }}</td>
+          <td>{% if lead.deleted_at %}{{ lead.deleted_at|date:"d M Y, h:i A" }}{% else %}-{% endif %}</td>
+          <td style="max-width: 360px;">{{ lead.deleted_reason|default:"-" }}</td>
+          <td class="text-end">
+            <form method="post" action="{% url 'reports_restore_lead' lead.pk %}" style="display: inline;"
+                  onsubmit="return confirm('Restore lead #{{ lead.pk }}? It will show in all lists again.');">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-sm btn-outline-primary" data-testid="restore-lead-{{ lead.pk }}">Restore</button>
+            </form>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6" class="text-center text-muted py-4" data-testid="deleted-leads-empty">No deleted leads.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if leads.has_other_pages %}
+  <nav style="display: flex; gap: 8px; justify-content: center; margin-top: 12px;" data-testid="deleted-leads-pagination">
+    {% if leads.has_previous %}<a class="btn btn-sm btn-outline-secondary" href="?page={{ leads.previous_page_number }}{% if search_query %}&q={{ search_query|urlencode }}{% endif %}">Previous</a>{% endif %}
+    <span style="align-self: center; font-size: 0.85rem;">Page {{ leads.number }} of {{ leads.paginator.num_pages }}</span>
+    {% if leads.has_next %}<a class="btn btn-sm btn-outline-secondary" href="?page={{ leads.next_page_number }}{% if search_query %}&q={{ search_query|urlencode }}{% endif %}">Next</a>{% endif %}
+  </nav>
+  {% endif %}
+</div>
+{% endblock %}
