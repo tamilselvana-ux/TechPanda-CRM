@@ -37,7 +37,7 @@ from leads.duplicates import normalize_phone
 from leads.models import Lead, LeadAssignmentHistory, LeadOwnerType, LeadStatus, TelecallerLeadSetup
 
 from . import conf
-from .models import CallDevice, CallEvent, CallEventType, CallHistory
+from .models import CallDevice, CallEvent, CallEventType, CallHistory, RejectedCallReason
 
 log = logging.getLogger('crm')
 
@@ -231,6 +231,54 @@ def _parse_call(item):
     }
 
 
+def _call_error_text(exc):
+    """'bad number: ...' style text for the app; a missing field (KeyError) names the field."""
+    if isinstance(exc, KeyError):
+        return f"missing field: {exc.args[0] if exc.args else '?'}"
+    return str(exc)[:255]
+
+
+def _reason_code(exc):
+    text = str(exc)
+    if isinstance(exc, ValueError) and text.startswith("bad number"):
+        return RejectedCallReason.BAD_NUMBER
+    if isinstance(exc, ValueError) and text.startswith("bad call_type"):
+        return RejectedCallReason.BAD_CALL_TYPE
+    return RejectedCallReason.BAD_DATA
+
+
+def _item_started_at(item):
+    try:
+        return datetime.fromtimestamp(int(item["timestamp_ms"]) / 1000, tz=dt_timezone.utc)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def record_rejected_call(device, item, reason_code, reason, data=None):
+    """
+    Saves a call the CRM refused, with the reason. The same call sent again (app retry / "Resend 7 days")
+    updates times_seen and last_seen_at instead of adding a row. Never raises: refusing a call must not
+    fail the sync request.
+    """
+    from .models import RejectedCall
+    try:
+        is_dict = isinstance(item, dict)
+        raw = str(item.get("number") or "").strip()[:64] if is_dict else ""
+        call_type = str(item.get("call_type") or "")[:20] if is_dict else ""
+        started_at = (data or {}).get("started_at") or (_item_started_at(item) if is_dict else None)
+        key = dict(device=device, raw_number=raw, started_at=started_at, reason_code=reason_code)
+        now = timezone.now()
+        updated = RejectedCall.objects.filter(**key).update(times_seen=F("times_seen") + 1, last_seen_at=now,
+                                                           reason=reason[:255])
+        if not updated:
+            payload = {k: item.get(k) for k in ("number", "call_type", "timestamp_ms", "duration_sec",
+                                                "sim_account_id", "receiving_number")} if is_dict else {"item": repr(item)[:200]}
+            RejectedCall.objects.create(call_type=call_type, reason=reason[:255], payload=payload,
+                                        first_seen_at=now, last_seen_at=now, **key)
+    except Exception:
+        log.exception("Could not save rejected call for device %s", getattr(device, "pk", None))
+
+
 def _receiving_number(item):
     """Normalised receiving_number; a value that is sent but not a phone number stays non-empty ('?')."""
     from .models import normalize_google_number
@@ -331,7 +379,9 @@ def ingest_calls(device, calls):
         try:
             data = _parse_call(item)
         except (KeyError, TypeError, ValueError) as e:
-            result["errors"].append({"index": i, "error": str(e)})
+            error = _call_error_text(e)
+            result["errors"].append({"index": i, "error": error})
+            record_rejected_call(device, item, _reason_code(e), error)
             continue
 
         # Enforce historical cutoff date: skip calls started prior to cutoff
@@ -339,6 +389,8 @@ def ingest_calls(device, calls):
             call_dt = data["started_at"]
             if hasattr(call_dt, "date") and call_dt.date() < effective_cutoff:
                 result["skipped_cutoff"] += 1
+                record_rejected_call(device, item, RejectedCallReason.BEFORE_CUTOFF,
+                                     f"call before the sync cutoff date {effective_cutoff:%d %b %Y}", data=data)
                 continue
 
         if CallEvent.objects.filter(device=device, raw_number=data["raw_number"],

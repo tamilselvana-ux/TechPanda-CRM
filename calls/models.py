@@ -148,6 +148,38 @@ class CallDevice(models.Model):
         return f"{self.user.get_full_name() or self.user.username}'s phone"
 
 
+class RejectedCallReason(models.TextChoices):
+    BAD_NUMBER = 'bad_number', 'Not a valid phone number'
+    BAD_CALL_TYPE = 'bad_call_type', 'Unknown call type'
+    BAD_DATA = 'bad_data', 'Missing or invalid call data'
+    BEFORE_CUTOFF = 'before_cutoff', 'Before the sync cutoff date'
+
+
+class RejectedCall(models.Model):
+    """
+    A call the Call Sync app sent that the CRM refused (not saved as a CallEvent), with the reason.
+    One row per device + number + start time + reason; sending the same call again (app retry or
+    "Resend 7 days") only bumps times_seen / last_seen_at.
+    """
+    device = models.ForeignKey(CallDevice, on_delete=models.CASCADE, related_name='rejected_calls')
+    raw_number = models.CharField(max_length=64, blank=True, default='', db_default='')
+    call_type = models.CharField(max_length=20, blank=True, default='', db_default='')
+    started_at = models.DateTimeField(null=True, blank=True)
+    reason_code = models.CharField(max_length=20, choices=RejectedCallReason.choices, db_index=True)
+    reason = models.CharField(max_length=255, blank=True, default='', db_default='')
+    payload = models.JSONField(null=True, blank=True)
+    times_seen = models.PositiveIntegerField(default=1, db_default=1)
+    first_seen_at = models.DateTimeField(default=timezone.now, db_default=Now())
+    last_seen_at = models.DateTimeField(default=timezone.now, db_default=Now(), db_index=True)
+
+    class Meta:
+        ordering = ['-last_seen_at']
+        indexes = [models.Index(fields=['device', 'raw_number'], name='calls_rejected_dev_num')]
+
+    def __str__(self):
+        return f"{self.raw_number or '(no number)'} - {self.get_reason_code_display()}"
+
+
 class RemoteOutgoingCall(models.Model):
     """
     Queue of outgoing call requests initiated from CRM on laptop/desktop.
