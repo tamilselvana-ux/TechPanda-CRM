@@ -70,8 +70,27 @@ def normalize_phone_number(phone_raw):
 
     return digits[-10:] if len(digits) >= 10 else digits
 
-@require_http_methods(["GET", "POST"])
+def _is_students_own_lead(lead, phone_clean, whatsapp_clean='', email='', name=''):
+    """
+    True when `lead` is the submitting student's own lead: its own mobile is the student's mobile or own
+    WhatsApp number, its email is the student's email, or its alternate phone is the student's number AND the
+    name is the same person. A lead that has the student's number only as another person's contact (a
+    different name) is someone else's.
+    """
+    if lead is None:
+        return False
+    from leads.intake import is_potential_family_member, phone10
+    own = {phone10(lead.phone), phone10(lead.normalized_phone or '')} - {''}
+    mine = {n for n in (phone10(phone_clean), phone10(whatsapp_clean)) if n}
+    if own & mine:
+        return True
+    if email and lead.email and lead.email.strip().lower() == email.strip().lower():
+        return True
+    alt = phone10(lead.alternate_phone or '')
+    return bool(alt and alt in mine and name and not is_potential_family_member(name, lead.name))
 
+
+@require_http_methods(["GET", "POST"])
 def public_student_enquiry_form(request, branch_id=None, slug=None):
 
     """
@@ -138,22 +157,12 @@ def public_student_enquiry_form(request, branch_id=None, slug=None):
 
         branding['subtitle'] = (form_config.description if form_config else '') or 'Training & Placement Admission Form' 
 
-    # Calculate live token preview for the form
-    preview_now = timezone.now()
-    preview_branch_code = (selected_branch.name[:3].upper() if selected_branch and selected_branch.name else 'HQ')
-    preview_daily_count = 1
+    # Live token preview for the form (not reserved: the real token is issued on submit)
+    from leads.walkin_tokens import preview_token
     try:
-        preview_walkin_channel = Channel.objects.filter(name='Walk-in').first()
-        if preview_walkin_channel and selected_branch:
-            today_start = preview_now.replace(hour=0, minute=0, second=0, microsecond=0)
-            preview_daily_count = Lead.objects.filter(
-                branch=selected_branch,
-                created_at__gte=today_start,
-                channel=preview_walkin_channel
-            ).count() + 1
+        token_preview = preview_token(selected_branch)
     except Exception:
-        pass
-    token_preview = f"WI-{preview_branch_code}-{preview_daily_count:03d}"
+        token_preview = ''
 
     if request.method == "GET":
         return render(request, 'public/student_enquiry_form.html', {
@@ -277,12 +286,14 @@ def public_student_enquiry_form(request, branch_id=None, slug=None):
         ref2_name = (request.POST.get('student_reference_2') or request.POST.get('ref_2_name') or '').strip()
         ref2_phone = (request.POST.get('ref_2_phone') or '').strip()
 
+        # Other people's numbers (emergency contact, references) stay in their own custom_fields keys: never
+        # lead.alternate_phone, never used to match the student to a lead (see leads.intake).
         custom_payload['student_reference_1'] = ref1_name
         custom_payload['reference_1_name'] = ref1_name
-        custom_payload['reference_1_phone'] = ref1_phone
+        custom_payload['reference_1_phone'] = normalize_phone_number(ref1_phone) or ref1_phone
         custom_payload['student_reference_2'] = ref2_name
         custom_payload['reference_2_name'] = ref2_name
-        custom_payload['reference_2_phone'] = ref2_phone
+        custom_payload['reference_2_phone'] = normalize_phone_number(ref2_phone) or ref2_phone
 
         # Form Metadata
         custom_payload['enquiry_date'] = (request.POST.get('enquiry_date') or '').strip()
@@ -406,35 +417,20 @@ def public_student_enquiry_form(request, branch_id=None, slug=None):
 
         })
 
-        # Generate sequential token
-
         now = timezone.now()
-
-        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-
-        walkin_channel, _ = Channel.objects.get_or_create(name='Walk-in', defaults={'status': 'Active'})
-
-        branch_code = (branch.name[:3].upper() if branch and branch.name else 'HQ')
-
-        daily_count = Lead.objects.filter(
-
-            branch=branch,
-
-            created_at__gte=today_start,
-
-            channel=walkin_channel
-
-        ).count() + 1
-
-        token_number = f"WI-{branch_code}-{daily_count:03d}"
+        Channel.objects.get_or_create(name='Walk-in', defaults={'status': 'Active'})
+        whatsapp_clean = normalize_phone_number(custom_payload.get('whatsapp_number') or '')
 
         # Route through CentralizedLeadIntakeService for unified duplicate detection,
-        # 10-day branch governance, progressive enrichment, and audit logging.
+        # 10-day branch governance, progressive enrichment, and audit logging. Matching uses only the
+        # student's OWN mobile and WhatsApp number (never the emergency contact / references).
+        # The token, visit time and walk-in status are written only after the lead is confirmed to be this
+        # student's own lead, so another student's lead never gets this student's token or data.
         from leads.intake import CentralizedLeadIntakeService
+        from leads.walkin_tokens import next_token
         initial_notes = (
             f"Student Walk-in Enquiry Form submitted via Reception Desk QR Code.\n"
             f"Date: {now.strftime('%d-%b-%Y %I:%M %p')}\n"
-            f"Assigned Token: #{token_number}\n"
             f"Form: {form_config.title if form_config else 'Default'}\n"
         )
         with transaction.atomic():
@@ -447,30 +443,45 @@ def public_student_enquiry_form(request, branch_id=None, slug=None):
                 branch=branch,
                 product=product,
                 note=initial_notes,
-                token_number=token_number,
-                center_visit_date=now,
-                visitor_status=VisitorStatus.WAITING,
                 data_payload=custom_payload,
                 incoming_timestamp=now,
+                extra_own_phones=[whatsapp_clean] if whatsapp_clean else [],
             )
             lead = intake_res.lead
             is_re_enquiry = not intake_res.created
 
+        if not _is_students_own_lead(lead, phone_clean, whatsapp_clean, email, name):
+            logger.warning("Walk-in kiosk: submission for %s matched lead #%s which is not their own (action %s)",
+                           phone_clean[-4:], getattr(lead, 'pk', None), intake_res.action_taken)
+            return render(request, 'public/student_enquiry_form.html', {
+                'form_config': form_config,
+                'schema': schema,
+                'branding': branding,
+                'branch': selected_branch,
+                'branches': active_branches,
+                'products': active_products,
+                'error': ('We could not register this enquiry automatically because these details match another '
+                          'student\'s record. Please show this screen to the reception desk; they will register you.'),
+                'form_data': form_data_dict,
+                'token_preview': token_preview,
+            }, status=409)
+
+        with transaction.atomic():
+            token_number = next_token(branch, now)
             lead.is_offline = True
             lead.category = LeadCategory.TRAINING
             lead.status = LeadStatus.VISITED
             lead.visitor_status = VisitorStatus.WAITING
             lead.center_visit_date = now
+            lead.token_number = token_number
             merged_cf = dict(lead.custom_fields or {})
             merged_cf.update(custom_payload)
             lead.custom_fields = merged_cf
-            update_fields = ['is_offline', 'category', 'status', 'visitor_status', 'center_visit_date', 'custom_fields', 'updated_at']
+            lead.notes = f"Walk-in token #{token_number} on {now.strftime('%d-%b-%Y %I:%M %p')}.\n" + (lead.notes or '')
+            update_fields = ['is_offline', 'category', 'status', 'visitor_status', 'center_visit_date',
+                             'token_number', 'custom_fields', 'notes', 'updated_at']
             if is_re_enquiry:
                 lead.notes = f"Re-enquiry visit via Walk-in QR Code on {now.strftime('%d-%b-%Y %I:%M %p')}.\n" + (lead.notes or '')
-                update_fields.append('notes')
-            if not lead.alternate_phone and emergency_contact_clean:
-                lead.alternate_phone = emergency_contact_clean
-                update_fields.append('alternate_phone')
             lead.save(update_fields=update_fields)
 
             # Increment submission count on form

@@ -1150,3 +1150,4 @@ from .models_offers import ApprovedOffer, ApprovedOfferCategory
 
 
 from .models_enquiry import EnquirySource, LeadEnquiry, enquiry_source_for  # noqa: E402,F401
+from .models_walkin_token import WalkinTokenCounter  # noqa: E402,F401

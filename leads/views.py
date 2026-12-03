@@ -20,7 +20,7 @@ from django.contrib import messages
 from django.db import transaction
 from .json_errors import json_errors
 
-from django.db.models import Q
+from django.db.models import F, Q
 
 from django.core.paginator import Paginator
 
@@ -8966,7 +8966,9 @@ def receptionist_dashboard(request):
 
         Q(is_offline=True)
 
-    ).distinct().select_related('branch', 'assigned_counselor', 'channel', 'product').order_by('-updated_at')
+    ).distinct().select_related('branch', 'assigned_counselor', 'channel', 'product').order_by(
+        # Walk-in time first (latest visit on top); leads that never visited by when they came in.
+        F('center_visit_date').desc(nulls_last=True), '-created_at', '-id')
 
 
 
@@ -9030,7 +9032,9 @@ def receptionist_dashboard(request):
 
     if period == 'today':
 
-        table_qs = table_qs.filter(created_at__range=(today_start, today_end))
+        # Today's walk-ins: new leads created today AND returning students who walked in today.
+        table_qs = table_qs.filter(Q(created_at__range=(today_start, today_end))
+                                   | Q(center_visit_date__range=(today_start, today_end)))
 
     elif period == 'week':
 
