@@ -146,7 +146,10 @@ class GoogleCallIngestTests(CallSyncTestBase):
         setup.refresh_from_db()
         self.assertEqual(setup.current_leads_assigned, 0)
 
-    def test_existing_lead_keeps_source_status_and_telecaller(self):
+    def test_existing_lead_becomes_google_call_owned_by_google_telecaller(self):
+        # feat/lead-routing-rules: every Google call (missed too) -> source "Google Call" (the previous source is
+        # kept as original_source) and owner = the Google telecaller (this phone's user). Inside the 30-day
+        # re-enquiry window the status and branch do not change.
         lead = Lead.objects.create(name="FB Student", phone="+91 98400 12345", source="Meta",
                                    status=LeadStatus.INTERESTED, branch=self.other_branch,
                                    assigned_telecaller=self.tc2)
@@ -154,13 +157,14 @@ class GoogleCallIngestTests(CallSyncTestBase):
                           "duration_sec": 0}])
         self.assertEqual(r.json()["new_leads"], 0)
         lead.refresh_from_db()
-        self.assertEqual(lead.source, "Meta")
+        self.assertEqual(lead.source, "Google Call")
+        self.assertEqual(lead.custom_fields["original_source"], "Meta")
         self.assertEqual(lead.status, LeadStatus.INTERESTED)
         self.assertEqual(lead.branch, self.other_branch)
-        self.assertEqual(lead.assigned_telecaller, self.tc2)
+        self.assertEqual(lead.assigned_telecaller, self.tc)
         self.assertEqual(Lead.objects.count(), 1)
         fu = CallEvent.objects.get(lead=lead).followup
-        self.assertEqual(fu.assigned_user, self.tc2)  # the lead's own telecaller calls back
+        self.assertEqual(fu.assigned_user, self.tc)   # the Google telecaller calls back
 
     def test_alternate_phone_matches_existing_lead(self):
         lead = Lead.objects.create(name="Alt", phone="9111111111", alternate_phone="9222222222",

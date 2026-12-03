@@ -5016,13 +5016,15 @@ def admin_duplicate_leads_view(request):
 
         dup_branch = rec.branch.name if rec.branch else (rec.branch_name or 'N/A')
 
-        is_cross_branch_10day = (orig_branch != dup_branch and 'within 10 days' in (rec.notes or '').lower())
+        is_cross_branch_10day = (orig_branch != dup_branch and 'within' in (rec.notes or '').lower() and 'days' in (rec.notes or '').lower())
 
         diff_days_str = f"{int(diff_days)} days" if diff_days.is_integer() else f"{diff_days} days"
 
 
 
-        status_label = rec.status or ('DUPLICATE' if diff_days <= 10.0 else 'New Submission (>10 Days)')
+        from leads.routing import reenquiry_days
+        _window = reenquiry_days()
+        status_label = rec.status or ('DUPLICATE' if diff_days <= _window else f'New Submission (>{_window} Days)')
 
 
 

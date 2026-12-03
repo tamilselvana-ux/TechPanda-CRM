@@ -352,6 +352,10 @@ GOOGLE_SERVICE_ACCOUNT_PATH = Path(
 )
 GOOGLE_API_KEY = os.getenv('GOOGLE_API_KEY', '').strip()
 
+# Re-enquiry window (days since the lead's LAST enquiry): inside it an enquiry is a repeat only (no status / owner
+# change); after it the lead becomes New again with a fresh assigned_at (leads.intake, leads.routing).
+REENQUIRY_DAYS = int(os.getenv('REENQUIRY_DAYS', '30'))
+
 # GST & Tax Configuration
 DEFAULT_GST_RATE = os.getenv('DEFAULT_GST_RATE', '18.00')
 

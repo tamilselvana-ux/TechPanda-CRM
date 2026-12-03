@@ -351,9 +351,9 @@ def find_all_matching_leads(phone=None, email=None, name=None, exclude_id=None):
 
 def handle_incoming_lead_duplicate(existing_lead, incoming_data, branch=None, user=None, source_label='Import', provider_event_id=None, incoming_timestamp=None):
     """
-    Applies the centralized 10-day duplicate rule to an incoming lead match.
-    If <= 10 days: Retains existing lead untouched, creates DuplicateLeadRecord audit record, notifies user.
-    If > 10 days: Updates existing lead (preserving lead ID), changes branch if applicable, reactivates status to NEW,
+    Applies the centralized re-enquiry rule (settings.REENQUIRY_DAYS, default 30) to an incoming lead match.
+    Inside the window: repeat enquiry only, DuplicateLeadRecord audit record, owner notified.
+    After it: Updates existing lead (preserving lead ID), changes branch if applicable, reactivates status to NEW,
                  creates DuplicateLeadRecord with field_changes, and notifies user.
     """
     from leads.intake import intake_lead
@@ -707,10 +707,10 @@ def process_incoming_lead_with_10day_rule(
     incoming_timestamp=None,
 ):
     """
-    Standardized entry point enforcing the 10-day duplicate detection and update rule.
+    Standardized entry point enforcing the re-enquiry window (settings.REENQUIRY_DAYS) duplicate rule.
     Routes directly through centralized leads.intake.intake_lead.
-    Preserves existing lead ID and history for renewals (>10 days) and retains existing
-    lead unchanged for submissions within 10 days.
+    Preserves existing lead ID and history for re-enquiries after settings.REENQUIRY_DAYS and keeps the existing
+    lead unchanged for repeat enquiries inside that window.
 
     Returns:
         tuple (lead, is_duplicate, duplicate_record)
@@ -898,9 +898,9 @@ def process_spreadsheet_row_duplicate_rules(row_data, headers=None, connection=N
     existing_lead = find_duplicate_lead(phone=phone, email=email, name=name)
 
     if existing_lead:
-        now = timezone.now()
-        time_diff = now - existing_lead.created_at
-        days_diff = time_diff.total_seconds() / 86400.0
+        from .routing import days_since_last_enquiry, reenquiry_days
+        window_days = reenquiry_days()
+        days_diff = days_since_last_enquiry(existing_lead)
 
         is_same_branch = (
             (existing_lead.branch and incoming_branch and existing_lead.branch == incoming_branch) or
@@ -925,7 +925,7 @@ def process_spreadsheet_row_duplicate_rules(row_data, headers=None, connection=N
             )
             return (existing_lead, True, dup_rec)
 
-        elif days_diff <= 10.0:
+        elif days_diff <= window_days:
             # ─────────────────────────────────────────────────────────
             # DIFFERENT BRANCH WITHIN 10 DAYS -> DUPLICATE!
             # ─────────────────────────────────────────────────────────
@@ -937,7 +937,7 @@ def process_spreadsheet_row_duplicate_rules(row_data, headers=None, connection=N
                 branch=incoming_branch,
                 branch_name=incoming_branch.name if incoming_branch else 'Different Branch',
                 status='DUPLICATE',
-                notes='Same lead details detected in another branch within 10 days.',
+                notes=f'Same lead details detected in another branch within {window_days} days.',
                 source=source_label,
                 data_payload=clean_payload
             )
@@ -980,7 +980,7 @@ def process_spreadsheet_row_duplicate_rules(row_data, headers=None, connection=N
                     email=email or existing_lead.email,
                     branch=incoming_branch,
                     branch_name=new_branch_name,
-                    status='Enriched Re-Enquiry (>10 Days)',
+                    status=f'Enriched Re-Enquiry (>{window_days} Days)',
                     notes=f"Re-enquiry after {round(days_diff, 1)} days in {new_branch_name}. Existing primary lead #{existing_lead.id} enriched and preserved.",
                     source=source_label,
                     data_payload=clean_payload

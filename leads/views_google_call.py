@@ -10,6 +10,12 @@ Google-number dropdown, and a table with ONE ROW PER CALL (latest first, 25 per 
 (name opens the Lead 360 drawer; phone with copy), branch, Google number, call type, duration, answered by,
 recording, New / Repeat, owner, lead status. No lead IDs on the page or in the CSV. Query count is flat:
 two aggregates, the page query, then one query each for the matching CallEvents and recordings.
+
+Verified calls only by default: the Call Sync app (v1.3+) reported the Google number the call rang on
+(payload receiving_number). "Include unverified (old app)" adds the calls whose number was guessed from the
+phone / SIM, badged "Unverified"; KPIs, pills and the table follow the toggle.
+Repeat calls from the same caller to the same Google number, each within REPEAT_WINDOW of the previous one,
+are ONE row ("N attempts", the latest attempt shown); KPIs, pills and New / Repeat count these collapsed calls.
 """
 
 import csv
@@ -24,6 +30,7 @@ from django.shortcuts import render
 from django.utils import timezone
 
 PAGE_SIZE = 25
+REPEAT_WINDOW = timedelta(minutes=2)
 DATE_RANGES = (('today', 'Today'), ('yesterday', 'Yesterday'), ('7d', '7 days'), ('30d', '30 days'),
                ('custom', 'Custom'))
 _SOURCE_WORDS = {'google', 'website', 'web', 'ads', 'ad', 'google ads', 'gcall', 'call', 'google call', 'seo',
@@ -67,6 +74,51 @@ def _date_window(rng, date_from, date_to):
         return (_local_day_start(start) if start else None,
                 _local_day_start(end + timedelta(days=1)) if end else None, 'custom')
     return None, None, ''
+
+
+def _verified_q():
+    """Calls whose Google number was reported by the app (receiving_number), not guessed."""
+    return Q(payload__has_key='receiving_number') & ~Q(payload__receiving_number='')
+
+
+def is_verified(enquiry) -> bool:
+    payload = enquiry.payload if isinstance(enquiry.payload, dict) else {}
+    return bool(str(payload.get('receiving_number') or '').strip())
+
+
+def collapse_repeats(qs):
+    """
+    Groups calls from the same lead to the same Google number where each call came within REPEAT_WINDOW of
+    the previous one. Returns (hidden_ids, attempts_by_shown_id, new_shown_ids): the latest call of a group
+    is shown, the others are hidden; a group is "new" when any of its calls created the lead.
+    """
+    from .constants import clean_google_phone_digits
+    rows = (qs.order_by('lead_id', 'occurred_at', 'id')
+            .values_list('id', 'lead_id', 'google_call_number', 'occurred_at', 'is_new_lead'))
+    hidden, attempts, new_shown = [], {}, set()
+    group = []
+
+    def close(grp):
+        if not grp:
+            return
+        shown = grp[-1]
+        hidden.extend(r[0] for r in grp[:-1])
+        if len(grp) > 1:
+            attempts[shown[0]] = len(grp)
+        if any(r[4] for r in grp):
+            new_shown.add(shown[0])
+
+    last_key = None
+    for row in rows:
+        key = (row[1], clean_google_phone_digits(row[2]))
+        if group and key == last_key and row[3] - group[-1][3] <= REPEAT_WINDOW:
+            group.append(row)
+        else:
+            close(group)
+            group = [row]
+        last_key = key
+    close(group)
+    return hidden, attempts, new_shown
 
 
 def _call_events(enquiries):
@@ -113,6 +165,7 @@ def google_call_leads(request):
     q = g.get('q', '').strip()
     status_filter = g.get('status', '').strip()
     kind = g.get('kind', '').strip()
+    include_unverified = g.get('unverified') == '1'
     gbranch = g.get('gbranch', '').strip()
     number = clean_google_phone_digits(g.get('number', ''))
     start, end, active_range = _date_window(g.get('range', '').strip(), g.get('date_from', '').strip(),
@@ -133,14 +186,24 @@ def google_call_leads(request):
         base_qs = base_qs.filter(occurred_at__lt=end)
     if status_filter:
         base_qs = base_qs.filter(lead__status=status_filter)
-    if kind in ('new', 'repeat'):
-        base_qs = base_qs.filter(is_new_lead=(kind == 'new'))
+    if not include_unverified:
+        base_qs = base_qs.filter(_verified_q())
     if q:
         digits = re.sub(r'\D', '', q)
         search = Q(lead__name__icontains=q) | Q(lead__phone__icontains=q) | Q(google_call_number__icontains=q)
         if len(digits) >= 4:
             search |= Q(lead__phone__icontains=digits) | Q(lead__normalized_phone__icontains=digits)
         base_qs = base_qs.filter(search)
+
+    # Repeat calls within 2 minutes -> one row (the latest); New / Repeat is decided per collapsed call.
+    hidden_ids, attempts, new_shown = collapse_repeats(base_qs)
+    if hidden_ids:
+        base_qs = base_qs.exclude(id__in=hidden_ids)
+    new_q = Q(id__in=list(new_shown) or [-1])
+    if kind == 'new':
+        base_qs = base_qs.filter(new_q)
+    elif kind == 'repeat':
+        base_qs = base_qs.exclude(new_q)
 
     # Branch pills + per-number counts: ONE aggregate (a call belongs to its number's branch).
     branches = {}
@@ -173,7 +236,7 @@ def google_call_leads(request):
     # KPIs: ONE aggregate on the filtered calls.
     today_start = _local_day_start(timezone.localdate())
     kpi = rows_qs.aggregate(total=Count('id'), unique=Count('lead_id', distinct=True),
-                            new=Count('id', filter=Q(is_new_lead=True)),
+                            new=Count('id', filter=new_q),
                             today=Count('id', filter=Q(occurred_at__gte=today_start,
                                                        occurred_at__lt=today_start + timedelta(days=1))))
     kpi['repeat'] = kpi['total'] - kpi['new']
@@ -181,7 +244,8 @@ def google_call_leads(request):
     lead_related = ('lead', 'lead__branch', 'lead__assigned_telecaller', 'lead__assigned_counselor',
                     'lead__assigned_branch_head', 'lead__assigned_sales_head')
     if g.get('export') == 'csv':
-        return _export_csv(rows_qs.select_related('branch', *lead_related).order_by('-occurred_at', '-id'), by_number)
+        return _export_csv(rows_qs.select_related('branch', *lead_related).order_by('-occurred_at', '-id'), by_number,
+                           attempts, new_shown)
 
     page = Paginator(rows_qs.select_related('branch', *lead_related).order_by('-occurred_at', '-id'),
                      PAGE_SIZE).get_page(g.get('page'))
@@ -192,6 +256,9 @@ def google_call_leads(request):
         e.caller_display = clean_caller_name(e.lead.name, e.lead.phone)
         num = by_number.get(clean_google_phone_digits(e.google_call_number))
         e.number_branch = num.branch_name if num else ''
+        e.attempts = attempts.get(e.pk, 1)
+        e.group_new = e.pk in new_shown
+        e.verified = is_verified(e)
     page.object_list = calls
 
     params = g.copy()
@@ -221,7 +288,8 @@ def google_call_leads(request):
         'pill_query': base_params.urlencode(),
         'date_query': date_params.urlencode(),
         'lead_url_name': 'admin_lead_detail' if user.is_admin_user else 'manager_lead_detail',
-        'has_filters': bool(q or status_filter or kind or gbranch or active_range),
+        'has_filters': bool(q or status_filter or kind or gbranch or active_range or include_unverified),
+        'include_unverified': include_unverified,
     })
 
 
@@ -232,10 +300,10 @@ def _csv_text(value):
 
 
 CSV_COLUMNS = ['Call time', 'Caller', 'Phone', 'Branch', 'Google number', 'Call type', 'Duration', 'Answered by',
-               'Recording', 'New/Repeat', 'Owner', 'Owner role', 'Lead status']
+               'Recording', 'New/Repeat', 'Attempts', 'Verified', 'Owner', 'Owner role', 'Lead status']
 
 
-def _export_csv(qs, by_number):
+def _export_csv(qs, by_number, attempts=None, new_shown=None):
     resp = HttpResponse(content_type='text/csv; charset=utf-8')
     resp['Content-Disposition'] = f'attachment; filename="google_call_leads_{timezone.localdate().isoformat()}.csv"'
     resp.write('﻿')
@@ -252,7 +320,9 @@ def _export_csv(qs, by_number):
             timezone.localtime(e.occurred_at).strftime('%Y-%m-%d %H:%M'), _csv_text(clean_caller_name(lead.name, lead.phone)),
             lead.phone, getattr(by_number.get(clean_google_phone_digits(e.google_call_number)), 'branch_name', ''),
             e.google_call_number, d['call_type'], d['duration'], d['answered_by'],
-            'Yes' if d['recording_id'] else '', 'New' if e.is_new_lead else 'Repeat',
+            'Yes' if d['recording_id'] else '',
+            'New' if (e.pk in new_shown if new_shown is not None else e.is_new_lead) else 'Repeat',
+            (attempts or {}).get(e.pk, 1), 'Yes' if is_verified(e) else 'No',
             _csv_text(owner.get('name', '')), owner.get('kind', ''), lead.get_status_display(),
         ])
     return resp

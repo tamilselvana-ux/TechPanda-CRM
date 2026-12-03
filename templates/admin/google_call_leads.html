@@ -51,6 +51,9 @@
   .gc-badge.repeat { background: #fef3c7; color: #b45309; }
   .gc-badge.incoming { background: #e0f2fe; color: #0369a1; }
   .gc-badge.missed { background: #fee2e2; color: #b91c1c; }
+  .gc-badge.unverified { background: #f1f5f9; color: #475569; border: 1px dashed #94a3b8; }
+  .gc-badge.attempts { background: #ede9fe; color: #6d28d9; }
+  .gc-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--tp-text-secondary); cursor: pointer; white-space: nowrap; }
   .gc-badge.status { background: var(--tp-surface-bg); color: var(--tp-text-secondary); border: 1px solid var(--tp-surface-border); }
   .gc-copy { border: 0; background: none; color: var(--tp-text-muted); cursor: pointer; padding: 0 4px; font-size: 0.75rem; }
   .gc-copy:hover { color: var(--tp-primary-600); }
@@ -78,7 +81,9 @@
   <div class="gc-head">
     <div>
       <h1>Google Call Leads</h1>
-      <p>Every call to a branch Google Call number, including callers who are already leads.</p>
+      <p>Every call to a branch Google Call number, including callers who are already leads.
+        {% if include_unverified %}Showing verified and unverified (old app) calls.{% else %}Verified calls only: the Call Sync app reported the Google number.{% endif %}
+        Repeat calls within 2 minutes count as one.</p>
     </div>
     <a class="btn btn-sm btn-outline-primary" href="?{% if page_query %}{{ page_query }}&{% endif %}export=csv" data-testid="gc-export-csv">Export CSV</a>
   </div>
@@ -115,6 +120,9 @@
       <option value="new" {% if kind == 'new' %}selected{% endif %}>New only</option>
       <option value="repeat" {% if kind == 'repeat' %}selected{% endif %}>Repeat only</option>
     </select>
+    <label class="gc-toggle" data-testid="gc-unverified-toggle" title="Calls from phones on the old app: the Google number was guessed from the phone / SIM">
+      <input type="checkbox" name="unverified" value="1" {% if include_unverified %}checked{% endif %} onchange="this.form.submit()"> Include unverified (old app)
+    </label>
     {% if active_range and active_range != 'custom' %}<input type="hidden" name="range" value="{{ active_range }}">{% endif %}
     {% if has_filters %}<a href="{% url 'google_call_leads' %}" class="btn btn-sm btn-link" data-testid="gc-reset">Reset</a>{% endif %}
   </form>
@@ -155,7 +163,7 @@
         <tbody>
           {% for enq in page.object_list %}{% with ld=enq.lead d=enq.detail %}
           <tr class="gc-callrow" data-testid="gc-call-row">
-            <td data-label="Call time" style="white-space: nowrap;">{{ enq.occurred_at|date:"d M Y, h:i A" }}</td>
+            <td data-label="Call time" style="white-space: nowrap;">{{ enq.occurred_at|date:"d M Y, h:i A" }}{% if enq.attempts > 1 %}<br><span class="gc-badge attempts" data-testid="gc-attempts" title="Same caller, same Google number, within 2 minutes: shown once">{{ enq.attempts }} attempts</span>{% endif %}{% if not enq.verified %}<br><span class="gc-badge unverified" data-testid="gc-unverified" title="Old app: the Google number was guessed from the phone / SIM">Unverified</span>{% endif %}</td>
             <td data-label="Caller">
               <a href="{% url lead_url_name ld.pk %}" class="gc-caller" data-open-360="{{ ld.pk }}" title="Open Lead 360" data-testid="gc-caller-link">{{ enq.caller_display }}</a><br>
               <span class="gc-mono">{{ ld.phone }}</span><button type="button" class="gc-copy" data-copy="{{ ld.phone }}" title="Copy phone" aria-label="Copy phone">Copy</button>
@@ -166,7 +174,7 @@
             <td data-label="Duration">{% if d.ring_seconds %}<span class="gc-sub" title="Rang for {{ d.ring_seconds }} s, not answered">- <small>(rang {{ d.ring_seconds }}s)</small></span>{% else %}{{ d.duration }}{% endif %}</td>
             <td data-label="Answered by">{{ d.answered_by }}</td>
             <td data-label="Recording">{% if d.recording_id %}<audio controls preload="none" src="{% url 'drive_stream_recording' d.recording_id %}" data-testid="gc-recording"></audio>{% else %}<span class="gc-sub">-</span>{% endif %}</td>
-            <td data-label="Enquiry">{% if enq.is_new_lead %}<span class="gc-badge new" title="This call created the lead">New</span>{% else %}<span class="gc-badge repeat" title="Already a lead (first source: {{ ld.source|default:'unknown' }})">Repeat</span>{% endif %}</td>
+            <td data-label="Enquiry">{% if enq.group_new %}<span class="gc-badge new" title="This call created the lead">New</span>{% else %}<span class="gc-badge repeat" title="Already a lead (first source: {{ ld.source|default:'unknown' }})">Repeat</span>{% endif %}</td>
             <td data-label="Owner" class="gc-owner">{% with o=ld.owner_summary %}<span class="gc-owner-name"{% if o.title %} title="{{ o.title }}"{% endif %}>{{ o.name }}</span>{% if o.kind and o.kind != 'Pool' %}<br><span class="gc-sub">{{ o.kind }}</span>{% endif %}{% endwith %}</td>
             <td data-label="Status"><span class="gc-badge status">{{ ld.get_status_display }}</span></td>
           </tr>

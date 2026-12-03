@@ -454,8 +454,7 @@ def ingest_calls(device, calls):
                         "google_call_number": g_call_num,
                     },
                     enquiry_source="google_call",
-                    # The person who answered keeps the lead (assign_to_receiver below); the
-                    # percentage engine only runs when they are not an active telecaller / counselor.
+                    # The owner is set by the Google Call rule below (route_google_call), not by intake.
                     run_assignment_engine=False,
                     enquiry_payload={
                         "call_type": data.get("call_type"),
@@ -474,9 +473,12 @@ def ingest_calls(device, calls):
                 event.is_new_lead = created_lead
                 event.save()
 
-                if not lead.assigned_telecaller_id and not lead.assigned_counselor_id:
-                    assign_to_receiver(lead, receiver)
-                    lead.refresh_from_db()
+                # Google Call rule: source "Google Call" (previous source kept as original_source) and owner =
+                # the Google telecaller - the user of this phone, which took the call on that Google number
+                # (missed calls too). Unavailable -> allocation engine; Enrolled leads keep owner + status.
+                from leads.routing import route_google_call
+                route_google_call(lead, receiver, by=receiver)
+                lead.refresh_from_db()
                 if event.needs_callback:
                     _schedule_callback(lead, event)
                 log_activity(user=receiver, action="Google Call Synced", description=f"{lead.name}: {note_text}",

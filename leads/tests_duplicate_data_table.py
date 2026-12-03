@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-from django.test import TestCase, Client
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from datetime import timedelta
@@ -73,6 +73,7 @@ class DuplicateDataTableArchitectureTests(TestCase):
         # Verify primary lead remains single and clean
         self.assertEqual(Lead.objects.filter(phone__endswith="9876543210").count(), 1)
 
+    @override_settings(REENQUIRY_DAYS=10)   # written for the old 10-day window; checks that path
     def test_reenquiry_after_10_days_stored_with_reenquiry_type(self):
         """
         Submitting after 10 days marks DuplicateLeadRecord with record_type='REENQUIRY_DUPLICATE'.

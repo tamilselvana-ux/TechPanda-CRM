@@ -484,13 +484,16 @@ def _intake_lead_impl(
 
     Core Business Invariants:
     1. One Person == One Primary Lead Record across all intake pathways.
-    2. The 10-day rule applies to branch assignment and reactivation routing only, NEVER duplicate creation.
+    2. The re-enquiry window (settings.REENQUIRY_DAYS, default 30, from the lead's LAST enquiry) applies to
+       status / owner routing only, NEVER duplicate creation.
     3. Blank incoming values never erase existing populated CRM fields.
     4. Terminal statuses ('Enrolled', 'Converted', 'Payment Completed') are strictly protected from status resets.
     5. Concurrency: atomic transaction with select_for_update() row lock on existing lead.
-    6. <= 10 Days: Preserves existing lead branch; registers secondary branch; fills blank fields;
+    6. <= window: repeat enquiry only - no status / owner change; registers secondary branch; fills blank fields;
        records DuplicateLeadRecord with action_taken='RETAINED_WITHIN_10_DAYS' and notifies assigned staff.
-    7. > 10 Days: Preserves existing lead ID and history. Updates branch if explicitly provided and changed;
+    7. > window: Preserves existing lead ID and history. Status New (Enrolled etc. unchanged + owner notified);
+       owner = previous telecaller if active and on duty, else allocation engine; assigned_at = now.
+       Updates branch if explicitly provided and changed;
        fills blank fields; reactivates status to NEW (unless Enrolled/Converted); appends re-enquiry timeline note;
        re-assigns if branch changed; records DuplicateLeadRecord with action_taken='UPDATED_AFTER_10_DAYS'.
     8. No match: Creates single new lead, auto-assigns via branch engine, action_taken='CREATED_NEW'.
@@ -611,7 +614,10 @@ def _intake_lead_impl(
 
         # Step 3: Handle Existing Match (10-Day Rule)
         if existing_lead is not None:
-            elapsed_seconds = (now_ts - existing_lead.created_at).total_seconds()
+            # Re-enquiry window (settings.REENQUIRY_DAYS, default 30) counted from the lead's LAST enquiry.
+            from .routing import is_available, last_enquiry_at, reenquiry_days
+            window_days = reenquiry_days()
+            elapsed_seconds = (now_ts - (last_enquiry_at(existing_lead) or existing_lead.created_at)).total_seconds()
             elapsed_days = max(0.0, elapsed_seconds / 86400.0)
 
             # Check for family / sibling sharing contact
@@ -620,7 +626,7 @@ def _intake_lead_impl(
             # -------------------------------------------------------------
             # RULE A: <= 10 Days -> RETAINED_WITHIN_10_DAYS
             # -------------------------------------------------------------
-            if elapsed_days <= 10.0:
+            if elapsed_days <= window_days:
                 if is_ambiguous_match:
                     dup_action = "AMBIGUOUS_MATCH_FLAGGED"
                     dup_reason = (
@@ -635,7 +641,7 @@ def _intake_lead_impl(
                     )
                 else:
                     dup_action = "RETAINED_WITHIN_10_DAYS"
-                    dup_reason = f"Duplicate submission within 10 days ({round(elapsed_days, 1)} days elapsed since original)."
+                    dup_reason = f"Repeat enquiry within {window_days} days ({round(elapsed_days, 1)} days since the last enquiry)."
 
                 dup_rec = DuplicateLeadRecord.objects.create(
                     original_lead=existing_lead,
@@ -655,7 +661,7 @@ def _intake_lead_impl(
                     duplicate_reason=dup_reason,
                     action_taken=dup_action,
                     field_changes={},
-                    notes=note or f"Duplicate submission from {source} within 10 days.",
+                    notes=note or f"Repeat enquiry from {source} within {window_days} days.",
                     source=source,
                     provider_event_id=clean_event_id,
                     processing_status="PROCESSED",
@@ -665,10 +671,10 @@ def _intake_lead_impl(
 
                 log_activity(
                     user=activity_user,
-                    action="Duplicate Lead Retained (<=10 Days)",
+                    action=f"Duplicate Lead Retained (<={window_days} Days)",
                     description=(
                         f"Duplicate submission for lead '{existing_lead.name}' ({existing_lead.phone}) from {source} "
-                        f"detected within 10 days ({round(elapsed_days, 1)} days). Original lead #{existing_lead.id} retained unchanged."
+                        f"detected within {window_days} days ({round(elapsed_days, 1)} days). Original lead #{existing_lead.id} retained unchanged."
                     ),
                     object_type="Lead",
                     object_id=existing_lead.pk
@@ -760,21 +766,8 @@ def _intake_lead_impl(
                     existing_lead.token_number = token_number
                     filled_fields.append('token_number')
 
-                # Stage protection: Never downgrade terminal/enrolled leads
-                if existing_lead.status in TERMINAL_PROTECTED_STATUSES:
-                    pass
-                elif existing_lead.status in [LeadStatus.LOST, LeadStatus.NOT_INTERESTED, LeadStatus.NOT_JOINED]:
-                    old_st = existing_lead.status
-                    existing_lead.status = LeadStatus.FOLLOW_UP
-                    filled_fields.append('status')
-                    LeadStatusHistory.objects.create(
-                        lead=existing_lead,
-                        old_status=old_st,
-                        new_status=LeadStatus.FOLLOW_UP,
-                        changed_by=None,
-                        remarks="Reopened due to incoming duplicate enquiry with new information"
-                    )
-                    new_info_notes.append(f"Reopened from {old_st} to Follow-up")
+                # Inside the re-enquiry window an enquiry is a repeat only: status and owner never change
+                # (a Lost / Not interested lead is reopened only after the window, rule B).
 
                 if filled_fields:
                     filled_fields.append('updated_at')
@@ -808,7 +801,7 @@ def _intake_lead_impl(
                             create_notification(
                                 recipient=recip,
                                 title=f"Duplicate Lead Submission ({src})",
-                                message=f"Duplicate submission for lead '{lead_name}' ({lead_ph}) was detected within 10 days ({days} days elapsed) from {src}.",
+                                message=f"Duplicate submission for lead '{lead_name}' ({lead_ph}) was detected within the re-enquiry window ({days} days since the last enquiry) from {src}.",
                                 notification_type="duplicate_lead",
                                 link=f"/admin/leads/{lead_id}/"
                             )
@@ -923,7 +916,7 @@ def _intake_lead_impl(
                         old_status=old_status,
                         new_status=LeadStatus.NEW,
                         changed_by=activity_user if getattr(activity_user, 'is_authenticated', False) else None,
-                        remarks=f"Re-enquiry after {round(elapsed_days, 1)} days via {source}"
+                        remarks=f"re-enquiry after {round(elapsed_days)} days via {source}"
                     )
 
                 timeline_note = f"[Re-Enquiry - {source} ({round(elapsed_days, 1)} days later)]: {note or 'Re-submitted lead details'}"
@@ -938,13 +931,27 @@ def _intake_lead_impl(
                     except Exception as e:
                         log.warning("Autofill qualification failed for re-enquiry lead %s: %s", existing_lead.id, e)
 
-                if branch_changed or not existing_lead.assigned_telecaller_id:
-                    is_walkin_reenquiry = (
-                        'walk-in' in str(source or '').lower() or
-                        'walk-in' in str(channel_name or '').lower() or
-                        'walkin' in str(source or '').lower()
-                    )
-                    if not is_walkin_reenquiry and run_assignment_engine:
+                # Owner after the window: the previous telecaller when active and on duty (fresh assigned_at, so
+                # the lead is on top of their list again), else the allocation engine. Walk-ins keep their owner
+                # (reception assigns the counselor); callers that route the owner themselves (Google Call) pass
+                # run_assignment_engine=False. Enrolled leads keep their owner (owner notified below).
+                is_walkin_reenquiry = (
+                    'walk-in' in str(source or '').lower() or
+                    'walk-in' in str(channel_name or '').lower() or
+                    'walkin' in str(source or '').lower()
+                )
+                if old_status in TERMINAL_PROTECTED_STATUSES:
+                    owner = existing_lead.assigned_telecaller or existing_lead.assigned_counselor
+                    notify(owner, f"Re-enquiry from an {old_status.lower()} student",
+                           f"{existing_lead.name} ({existing_lead.phone}) enquired again via {source} after "
+                           f"{round(elapsed_days)} days. Owner and status were not changed.", kind='info')
+                elif not is_walkin_reenquiry and run_assignment_engine:
+                    previous = existing_lead.assigned_telecaller
+                    if previous is not None and is_available(previous):
+                        direct_assign(existing_lead, previous,
+                                      reason=f"Re-enquiry after {round(elapsed_days)} days: back to the previous telecaller",
+                                      by=activity_user)
+                    else:
                         auto_assign(existing_lead, source, by=activity_user)
                     existing_lead.refresh_from_db()
                     if existing_lead.assigned_telecaller:
@@ -954,7 +961,7 @@ def _intake_lead_impl(
 
                 log_activity(
                     user=activity_user,
-                    action="Lead Re-enquiry (>10 Days)",
+                    action=f"Lead Re-enquiry (>{window_days} Days)",
                     description=(
                         f"Existing lead #{existing_lead.id} '{existing_lead.name}' ({existing_lead.phone}) "
                         f"re-enquired via {source} after {round(elapsed_days, 1)} days. Preserved lead ID and updated record."

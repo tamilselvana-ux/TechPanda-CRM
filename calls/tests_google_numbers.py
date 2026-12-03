@@ -219,5 +219,6 @@ class ReclassifyTests(Base):
         self.assertEqual(self.e_tn.google_call_number, '+91 98846 78282')
         self.assertNotIn('not_google_call', self.e_tn.payload)
         self.client.force_login(self.admin)
-        resp = self.client.get(reverse('google_call_leads'))
+        # these calls came without receiving_number (old app): listed with "Include unverified"
+        resp = self.client.get(reverse('google_call_leads'), {'unverified': '1'})
         self.assertEqual(resp.context['kpi']['total'], 2)
