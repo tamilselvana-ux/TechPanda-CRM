@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import CallHistory
+from .models import CallHistory, RejectedCall
 
 @admin.register(CallHistory)
 class CallHistoryAdmin(admin.ModelAdmin):
@@ -24,6 +24,16 @@ class CallDeviceAdmin(admin.ModelAdmin):
         if not obj.google_sim:
             return 'Off'
         return 'All SIMs' if obj.google_sim == 'all' else f'SIM {obj.google_sim}'
+
+
+@admin.register(RejectedCall)
+class RejectedCallAdmin(admin.ModelAdmin):
+    list_display = ('raw_number', 'reason_code', 'reason', 'call_type', 'started_at', 'device', 'times_seen',
+                    'last_seen_at')
+    list_filter = ('reason_code',)
+    search_fields = ('raw_number', 'reason', 'device__user__username')
+    raw_id_fields = ('device',)
+    ordering = ('-last_seen_at',)
 
 
 @admin.register(CallEvent)
