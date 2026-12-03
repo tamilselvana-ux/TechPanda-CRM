@@ -38,7 +38,7 @@
  {% for ld in leads %}
  <tr>
  <td>
- <strong><a href="{% url 'counselor_lead_detail' ld.pk %}">{{ ld.name }}</a></strong>
+ <strong><a href="{% url 'counselor_lead_detail' ld.pk %}">{{ ld.name }}</a></strong>{% if ld.is_newly_assigned %} <span class="badge" data-testid="new-assignment-badge" title="Assigned to you in the last 24 hours ({{ ld.assigned_at|date:'d M, h:i A' }})" style="background:#dcfce7;color:#15803d;font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:999px;">New</span>{% endif %}
  <div style="font-size: 0.72rem; color: var(--text-muted);">{{ ld.email|default:"No email" }}</div>
  </td>
  <td><span style="font-family: monospace; font-weight: 600;">{{ ld.phone }}</span></td>

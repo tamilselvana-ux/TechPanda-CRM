@@ -2251,7 +2251,8 @@ def telecaller_leads_list(request):
 
 
 
-    leads_qs = leads_qs.order_by('-created_at', '-id')
+    from .assigned_order import newest_assigned_first
+    leads_qs = newest_assigned_first(leads_qs)   # newly assigned first
 
     from .utils import get_validated_page_size, ALLOWED_PAGE_SIZES
 
@@ -6834,7 +6835,8 @@ def counselor_leads_list(request):
         else:
             leads_qs = leads_qs.filter(status=status_filter)
 
-    leads_qs = leads_qs.order_by('-updated_at')
+    from .assigned_order import newest_assigned_first
+    leads_qs = newest_assigned_first(leads_qs)   # newly assigned first
 
     from .utils import get_validated_page_size, ALLOWED_PAGE_SIZES
 

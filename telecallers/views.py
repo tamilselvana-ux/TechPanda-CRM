@@ -555,13 +555,10 @@ def telecaller_dashboard(request):
     start_of_today = timezone.make_aware(datetime.combine(today, time.min))
     end_of_today = timezone.make_aware(datetime.combine(today, time.max))
 
-    # 1. Fresh Leads Today: assigned today or created today if assigned_at is null
-    fresh_leads_qs = Lead.objects.filter(
-        assigned_telecaller=telecaller
-    ).filter(
-        Q(assigned_at__range=(start_of_today, end_of_today)) |
-        Q(assigned_at__isnull=True, created_at__range=(start_of_today, end_of_today))
-    )
+    # 1. Fresh Leads Today: assigned today (created today if never stamped with assigned_at)
+    from leads.assigned_order import assigned_between, newest_assigned_first
+    fresh_leads_qs = Lead.objects.filter(assigned_telecaller=telecaller).filter(
+        assigned_between(start_of_today, end_of_today))
     fresh_leads_today_count = fresh_leads_qs.count()
 
     # 2. Today's Follow-ups: scheduled for today, pending
@@ -620,7 +617,7 @@ def telecaller_dashboard(request):
     # Real DB scoped metrics for leads table
     my_leads_qs = Lead.objects.filter(assigned_telecaller=telecaller).select_related('channel', 'product', 'branch')
     if start_dt and end_dt:
-        my_leads_qs = my_leads_qs.filter(created_at__range=(start_dt, end_dt))
+        my_leads_qs = my_leads_qs.filter(assigned_between(start_dt, end_dt))   # by assignment date
     my_leads_count = my_leads_qs.count()
 
     search_query = request.GET.get('search', '').strip()
@@ -630,7 +627,7 @@ def telecaller_dashboard(request):
             Q(phone__icontains=search_query) |
             Q(email__icontains=search_query)
         )
-    my_leads = my_leads_qs.order_by('-id')
+    my_leads = newest_assigned_first(my_leads_qs)   # newly assigned first
 
     todays_followups = todays_followups_qs
 
@@ -661,7 +658,7 @@ def telecaller_dashboard(request):
         assigned_telecaller=telecaller
     )
     if start_dt and end_dt:
-        lead_status_counts = lead_status_counts.filter(created_at__range=(start_dt, end_dt))
+        lead_status_counts = lead_status_counts.filter(assigned_between(start_dt, end_dt))
     lead_status_counts = lead_status_counts.values('status').annotate(total=Count('id'))
     status_dict = {item['status']: item['total'] for item in lead_status_counts}
 

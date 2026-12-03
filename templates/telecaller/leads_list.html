@@ -136,7 +136,7 @@
  <span style="font-family: monospace; font-weight: 700; color: var(--tp-text-muted);" title="Database ID: #{{ ld.id }}">{% if page_obj.start_index %}{{ forloop.counter0|add:page_obj.start_index }}{% else %}{{ forloop.counter }}{% endif %}</span>
  </td>
  <td>
- <strong><a href="{% url 'telecaller_lead_detail' ld.pk %}" style="color: var(--tp-text-primary); text-decoration: none;">{{ ld.name }}</a></strong>
+ <strong><a href="{% url 'telecaller_lead_detail' ld.pk %}" style="color: var(--tp-text-primary); text-decoration: none;">{{ ld.name }}</a></strong>{% if ld.is_newly_assigned %} <span class="badge" data-testid="new-assignment-badge" title="Assigned to you in the last 24 hours ({{ ld.assigned_at|date:'d M, h:i A' }})" style="background:#dcfce7;color:#15803d;font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:999px;">New</span>{% endif %}
  </td>
  <td style="white-space: nowrap;">
  <a href="tel:{{ ld.phone }}" style="color: var(--tp-text-secondary); text-decoration: none; font-weight: 600; font-family: monospace;" title="Click to call {{ ld.phone }}">

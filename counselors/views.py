@@ -72,7 +72,8 @@ def counselor_dashboard(request):
     rejected_payments_count = rejected_payments.count()
 
     recent_activities = Activity.objects.filter(user=counselor).select_related('user')[:8]
-    recent_leads = my_leads.select_related('channel', 'product', 'branch').order_by('-updated_at')[:8]
+    from leads.assigned_order import newest_assigned_first
+    recent_leads = newest_assigned_first(my_leads.select_related('channel', 'product', 'branch'))[:8]
 
     return render(request, 'counselor_dashboard/dashboard.html', {
         'period': period,
@@ -140,7 +141,8 @@ def counselor_telecaller_leads(request, pk):
     leads = Lead.objects.filter(assigned_telecaller=telecaller)
     if counselor.branch_id:
         leads = leads.filter(branch_id=counselor.branch_id)
-    leads = leads.select_related('channel', 'product', 'branch').order_by('-updated_at')
+    from leads.assigned_order import newest_assigned_first
+    leads = newest_assigned_first(leads.select_related('channel', 'product', 'branch'))   # newly assigned first
 
     # Eligible alternative telecallers under same counselor and branch
     other_telecallers = User.get_telecallers_queryset().filter(
