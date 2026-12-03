@@ -80,7 +80,8 @@ AUTHORITATIVE_FIELD_INVENTORY: Dict[str, Dict[str, Any]] = {
             'alternate phone', 'alternate mobile', 'alt phone', 'alt mobile',
             'secondary phone', 'alternate number', 'second phone', 'alternate contact',
             'alt phone no', 'alt mobile no', 'alt no', 'secondary mobile', 'other phone',
-            'parent phone', 'emergency contact', 'guardian phone', 'father phone'
+            # Parent / guardian / emergency numbers are another person's: NOT the student's alternate phone.
+            # Left unmapped, they are kept in lead.custom_fields['all_answers'] and never used for matching.
         ],
         'multilingual': {
             'ta': ['மாற்று தொலைபேசி', 'மாற்று எண்', 'இரண்டாவது கைபேசி'],

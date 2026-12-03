@@ -44,6 +44,8 @@ class IntakeResult:
     duplicate_record: Optional[Any] = None
     field_changes: Optional[dict] = None
     elapsed_days: Optional[float] = None
+    # CREATED_NEW only: leads whose alternate / emergency number is this lead's own mobile ("related to #id")
+    related_leads: tuple = ()
 
     def __iter__(self):
         yield self.lead
@@ -75,6 +77,54 @@ def find_lead_by_phone(raw):
 
 def add_note(lead, text):
     return _sync().add_lead_note(lead, text)
+
+
+# Contact numbers that belong to SOMEONE ELSE (parent, guardian, emergency contact, references). They are kept
+# in lead.custom_fields under these keys, never in lead.alternate_phone, and never used to decide that an
+# enquiry is a duplicate of a lead.
+OTHER_PERSON_NUMBER_KEYS = ('emergency_contact_number', 'parent_phone', 'guardian_phone',
+                            'reference_1_phone', 'reference_2_phone')
+
+
+def own_phone_q(number):
+    """Leads whose OWN mobile (phone / normalized_phone, in any stored form) is this number."""
+    if number.startswith('+'):
+        return Q(normalized_phone=number) | Q(phone=number)
+    if number.startswith('NoPhone-'):
+        return Q(phone=number)
+    target_10 = number[-10:] if len(number) >= 10 else number
+    from .duplicates import phone_match_variants
+    variants = phone_match_variants(target_10)   # includes the broken "+<10 digits>0" form
+    return (Q(normalized_phone=target_10) | Q(phone=number) | Q(phone__endswith=target_10)
+            | Q(normalized_phone__in=variants) | Q(phone__in=variants))
+
+
+def leads_with_number_as_other_contact(number, exclude_id=None, include_form_contacts=False):
+    """
+    Visible leads that have this number only as someone else's contact: their alternate_phone (old walk-in
+    forms stored the student's emergency contact there) and, with include_form_contacts, an emergency /
+    parent / reference number in custom_fields. Used to add "related to #id" notes, never to merge.
+    include_form_contacts scans walk-in leads' custom_fields JSON, so it is used for walk-in submissions only
+    (low volume), not for every sheet / Meta / call intake.
+    """
+    if not number or number.startswith('NoPhone-'):
+        return []
+    if number.startswith('+'):
+        q = Q(alternate_phone=number)
+        ten = number
+    else:
+        ten = number[-10:] if len(number) >= 10 else number
+        from .duplicates import phone_match_variants
+        q = Q(alternate_phone__in=phone_match_variants(ten))
+    if include_form_contacts:
+        form_q = Q()
+        for key in OTHER_PERSON_NUMBER_KEYS:
+            form_q |= Q(**{f'custom_fields__{key}': ten})
+        q |= Q(is_offline=True) & form_q
+    qs = Lead.objects.filter(q).exclude(own_phone_q(number))
+    if exclude_id:
+        qs = qs.exclude(pk=exclude_id)
+    return list(qs.order_by('id')[:5])
 
 
 def looks_like_phone(value):
@@ -421,9 +471,15 @@ def _intake_lead_impl(
     google_call_number='',
     source_detail='',
     run_assignment_engine=True,
+    extra_own_phones=(),
 ):
     """
     Centralized cross-source lead intake and duplicate governance engine.
+    Matching uses the person's OWN numbers first: `phone` (and `extra_own_phones`, e.g. their own WhatsApp
+    number) against other leads' own phone, then the email. A number that is only another lead's alternate /
+    emergency / parent contact matches that lead only for calls, intakes without a name, or the same name; a
+    form submission with a different name gets a new lead and both get a "related to #id" note
+    (IntakeResult.related_leads).
     Returns an IntakeResult (which unpacks as (lead, created) for backward compatibility).
 
     Core Business Invariants:
@@ -496,29 +552,24 @@ def _intake_lead_impl(
 
     # Step 2: Atomic Transaction with Concurrency Lock
     with transaction.atomic():
-        match_q = None
-        if number:
-            if number.startswith('+'):
-                match_q = Q(normalized_phone=number) | Q(phone=number) | Q(alternate_phone=number)
-            elif number.startswith('NoPhone-'):
-                match_q = Q(phone=number)
-            else:
-                target_10 = number[-10:] if len(number) >= 10 else number
-                from .duplicates import phone_match_variants
-                variants = phone_match_variants(target_10)   # includes the broken "+<10 digits>0" form
-                match_q = (Q(normalized_phone=target_10) | Q(phone=number) | Q(phone__endswith=target_10)
-                           | Q(alternate_phone__endswith=target_10)
-                           | Q(normalized_phone__in=variants) | Q(phone__in=variants))
+        # The person's own numbers: their mobile first, then e.g. their own WhatsApp number.
+        own_numbers = [number] if number else []
+        for extra in extra_own_phones or ():
+            extra_num = phone10(extra) if extra else ''
+            if extra_num and extra_num not in own_numbers:
+                own_numbers.append(extra_num)
 
         existing_lead = None
-        if match_q:
+        for own in own_numbers:
             existing_lead = (
                 Lead.objects.select_for_update()
-                .filter(match_q)
+                .filter(own_phone_q(own))
                 .exclude(is_deleted=True)
                 .order_by('id')
                 .first()
             )
+            if existing_lead is not None:
+                break
 
         lead_by_email = None
         if clean_email:
@@ -538,10 +589,23 @@ def _intake_lead_impl(
 
         if existing_lead is None and number and not number.startswith('+') and not number.startswith('NoPhone-'):
             tail = number[-4:]
-            for cand in Lead.objects.select_for_update().filter(Q(phone__endswith=tail) | Q(alternate_phone__endswith=tail)).order_by('id'):
-                if phone10(cand.phone) == number or phone10(cand.alternate_phone) == number:
+            for cand in Lead.objects.select_for_update().filter(phone__endswith=tail).order_by('id'):
+                if phone10(cand.phone) == number:
                     existing_lead = cand
                     break
+
+        # Only another lead's alternate / emergency number matches. A form submission (kiosk, website / sheet,
+        # Meta form) with a DIFFERENT name is a different person (e.g. a sibling whose own mobile is the
+        # student's emergency contact): no match here, a new lead + "related" notes below. Calls (Google Call,
+        # Call Sync, missed calls), intakes without a name and the same name keep attaching to that student.
+        is_walkin_source = 'walk' in f"{source or ''} {channel_name or ''}".lower()
+        if existing_lead is None and number and not number.startswith('NoPhone-'):
+            others = leads_with_number_as_other_contact(number, include_form_contacts=is_walkin_source)
+            if others:
+                other = others[0]
+                is_call = 'call' in f"{source or ''} {channel_name or ''}".lower()
+                if is_call or not clean_name or not is_potential_family_member(clean_name, other.name):
+                    existing_lead = Lead.objects.select_for_update().get(pk=other.pk)
 
         now_ts = incoming_timestamp or timezone.now()
 
@@ -1067,6 +1131,18 @@ def _intake_lead_impl(
                 log.warning("Autofill qualification failed for new lead %s: %s", lead.id, e)
 
         add_note(lead, f"New lead from {source}" + (f" — {note}" if note else ''))
+
+        # This mobile is only another lead's alternate / emergency contact (e.g. a sibling or parent):
+        # a separate lead, linked both ways by a note.
+        related = (leads_with_number_as_other_contact(number, exclude_id=lead.pk,
+                                                      include_form_contacts=is_walkin_source)
+                   if number else [])
+        for other in related:
+            add_note(lead, f"Related to #{other.pk} {other.name}: this mobile ({number}) is that lead's "
+                           f"alternate / emergency contact number.")
+            add_note(other, f"Related to #{lead.pk} {lead.name}: their own mobile ({number}) is this lead's "
+                            f"alternate / emergency contact number.")
+
         log_activity(
             user=activity_user, action="Lead Created",
             description=f"New lead '{lead.name}' ({lead.phone}) from {source}"
@@ -1118,6 +1194,7 @@ def _intake_lead_impl(
             duplicate_record=None,
             elapsed_days=None,
             field_changes=None,
+            related_leads=tuple(related),
         )
 
 
@@ -1148,6 +1225,7 @@ class CentralizedLeadIntakeService:
         visitor_status=None,
         token_number=None,
         source_detail='',
+        extra_own_phones=(),
     ) -> IntakeResult:
         return intake_lead(
             phone=phone,
@@ -1167,4 +1245,5 @@ class CentralizedLeadIntakeService:
             visitor_status=visitor_status,
             token_number=token_number,
             source_detail=source_detail,
+            extra_own_phones=extra_own_phones,
         )

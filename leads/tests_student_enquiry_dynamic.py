@@ -119,7 +119,9 @@ class StudentEnquiryDynamicFormTests(TestCase):
         lead = Lead.objects.get(phone="9876543210")
         self.assertEqual(lead.name, "Arun Kumar")
         self.assertEqual(lead.email, "arun.kumar@gmail.com")
-        self.assertEqual(lead.alternate_phone, "9840112233")
+        # Emergency contact is another person's number: custom_fields only, never alternate_phone
+        self.assertEqual(lead.alternate_phone, "")
+        self.assertEqual(lead.custom_fields.get("emergency_contact_number"), "9840112233")
         self.assertEqual(lead.custom_fields.get("emergency_contact"), "9840112233")
         self.assertEqual(lead.custom_fields.get("experience_type"), "Fresher")
         self.assertEqual(lead.custom_fields.get("years_of_experience"), "0 Years")
@@ -135,7 +137,9 @@ class StudentEnquiryDynamicFormTests(TestCase):
         lead = Lead.objects.get(phone="9876500000")
         self.assertEqual(lead.name, "Priya Sharma")
         self.assertEqual(lead.email, "priya.sharma@gmail.com")
-        self.assertEqual(lead.alternate_phone, "9840998877")
+        # Emergency contact is another person's number: custom_fields only, never alternate_phone
+        self.assertEqual(lead.alternate_phone, "")
+        self.assertEqual(lead.custom_fields.get("emergency_contact_number"), "9840998877")
         self.assertEqual(lead.custom_fields.get("emergency_contact"), "9840998877")
         self.assertEqual(lead.custom_fields.get("experience_type"), "Experienced")
         self.assertEqual(lead.custom_fields.get("years_of_experience"), "2.5 Years")
