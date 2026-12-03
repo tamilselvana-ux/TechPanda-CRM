@@ -10162,6 +10162,14 @@ def admin_walkin_create(request):
 
             return JsonResponse({'success': False, 'error': 'Name and Phone are required.'}, status=400)
 
+        if phone:
+            # Keep the LAST 10 digits ("+91 93609 69029" / "919360969029" -> 9360969029), never the first 10.
+            from .intake import phone10
+            clean_phone = phone10(phone)
+            if not clean_phone.startswith('+') and not re.fullmatch(r'[6-9]\d{9}', clean_phone or ''):
+                return JsonResponse({'success': False, 'error': 'Enter a valid 10-digit mobile number.'}, status=400)
+            phone = clean_phone
+
 
 
         product = None
