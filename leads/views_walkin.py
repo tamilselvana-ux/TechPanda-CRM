@@ -58,7 +58,9 @@ def normalize_phone_number(phone_raw):
 
         return ''
 
-    digits = ''.join(c for c in str(phone_raw) if c.isdigit())
+    # Spreadsheet-style "919360969029.0" / "9.360969029E9": same cleaning as leads.duplicates.normalize_phone.
+    from leads.duplicates import _strip_spreadsheet_number
+    digits = ''.join(c for c in _strip_spreadsheet_number(str(phone_raw).strip()) if c.isdigit())
 
     if digits.startswith('91') and len(digits) == 12:
 

@@ -26,6 +26,12 @@ def normalize_phone_number(raw_phone: Optional[str]) -> Optional[str]:
     if ':' in raw:
         raw = raw.split(':', 1)[-1].strip()
 
+    # Spreadsheet number cells ("919360969029.0", "9.360969029E9"): the SAME cleaning as
+    # leads.duplicates.normalize_phone, so ".0" never becomes an extra digit (919360969029.0 used to give
+    # 3609690290). Imported at call time: leads.duplicates imports this module's users.
+    from .duplicates import _strip_spreadsheet_number
+    raw = _strip_spreadsheet_number(raw)
+
     is_international_plus = raw.startswith('+')
 
     # Extract digits only
