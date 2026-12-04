@@ -95,5 +95,27 @@
       </tbody>
     </table>
   </div>
+
+  <div class="gn-card" style="padding: 0; overflow-x: auto;" data-testid="gn-phones">
+    <h2 style="font-size: 1rem; font-weight: 800; margin: 12px 16px 6px;">Call Sync phones</h2>
+    <p class="gn-sub" style="margin: 0 16px 8px;">"Sending number: Yes" = the app (v1.3+) sends the Google number with every call, so those calls are verified. "No" = old app: update Call Sync on that phone.</p>
+    <table class="gn-table">
+      <thead><tr><th>Phone (user)</th><th>App version</th><th>Sending number</th><th>Google numbers it reports</th><th>Last call</th><th>Last seen</th></tr></thead>
+      <tbody>
+        {% for p in phones %}
+        <tr data-testid="gn-phone-{{ p.device.pk }}">
+          <td>{{ p.user.get_full_name|default:p.user.username }}<br><span class="gn-sub">{{ p.user.username }}</span></td>
+          <td>{{ p.app_version|default:"-" }}</td>
+          <td data-testid="gn-sending-{{ p.device.pk }}">{% if p.sending_number %}<span class="gn-badge gn-on">Yes</span>{% else %}<span class="gn-badge gn-warn">No</span>{% endif %}</td>
+          <td>{% for n in p.reported %}<span class="gn-num">{{ n }}</span>{% if not forloop.last %}<br>{% endif %}{% empty %}<span class="gn-sub">-</span>{% endfor %}</td>
+          <td>{% if p.last_call %}{{ p.last_call|date:"d M Y, h:i A" }}{% else %}<span class="gn-sub">Never</span>{% endif %}</td>
+          <td>{% if p.last_seen %}{{ p.last_seen|date:"d M, h:i A" }}{% else %}<span class="gn-sub">Never</span>{% endif %}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6" class="gn-sub" style="text-align: center; padding: 16px;">No Call Sync phone has taken a Google call yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

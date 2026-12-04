@@ -183,7 +183,7 @@
  <tbody>
  {% for ld in recent_leads %}
  <tr>
- <td><strong><a href="{% url 'counselor_lead_detail' ld.pk %}" style="text-decoration: none; color: var(--tp-primary-600);">{{ ld.name }}</a></strong></td>
+ <td><strong><a href="{% url 'counselor_lead_detail' ld.pk %}" style="text-decoration: none; color: var(--tp-primary-600);">{{ ld.name }}</a></strong>{% if ld.is_newly_assigned %} <span class="badge" data-testid="new-assignment-badge" title="Assigned to you in the last 24 hours ({{ ld.assigned_at|date:'d M, h:i A' }})" style="background:#dcfce7;color:#15803d;font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:999px;">New</span>{% endif %}</td>
  <td><span class="badge badge-{{ ld.status|lower|slugify }}">{{ ld.status }}</span></td>
  <td>{{ ld.updated_at|date:"M d, H:i" }}</td>
  </tr>

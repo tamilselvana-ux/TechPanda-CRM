@@ -1,7 +1,7 @@
 import unittest
 from datetime import timedelta
 from unittest.mock import patch
-from django.test import TestCase, Client
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from accounts.models import User, UserRole
@@ -232,6 +232,7 @@ class MultiSpreadsheetLiveConnectionTests(TestCase):
         # Duplicate record created
         self.assertEqual(DuplicateLeadRecord.objects.count(), 1)
 
+    @override_settings(REENQUIRY_DAYS=10)   # written for the old 10-day window; checks that path
     def test_section_9_and_11_cross_branch_within_10_days_rule(self):
         """
         Section 9 & 11:

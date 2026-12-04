@@ -58,7 +58,9 @@ def normalize_phone_number(phone_raw):
 
         return ''
 
-    digits = ''.join(c for c in str(phone_raw) if c.isdigit())
+    # Spreadsheet-style "919360969029.0" / "9.360969029E9": same cleaning as leads.duplicates.normalize_phone.
+    from leads.duplicates import _strip_spreadsheet_number
+    digits = ''.join(c for c in _strip_spreadsheet_number(str(phone_raw).strip()) if c.isdigit())
 
     if digits.startswith('91') and len(digits) == 12:
 
@@ -468,9 +470,20 @@ def public_student_enquiry_form(request, branch_id=None, slug=None):
 
         with transaction.atomic():
             token_number = next_token(branch, now)
+            # Walk-in rule: the student is at this branch now -> lead.branch = the walk-in form's branch (new or
+            # existing lead). The previous branch stays visible as a secondary branch; the owner is unchanged
+            # (reception assigns the counselor).
+            if branch is not None and lead.branch_id != branch.pk:
+                if lead.branch_id:
+                    lead.secondary_branches.add(lead.branch_id)
+                lead.notes = (f"Walk-in at {branch.name}: branch changed from "
+                              f"{lead.branch.name if lead.branch_id else 'none'} to {branch.name}.\n" + (lead.notes or ''))
+                lead.branch = branch
             lead.is_offline = True
             lead.category = LeadCategory.TRAINING
-            lead.status = LeadStatus.VISITED
+            from leads.routing import TERMINAL_STATUSES
+            if lead.status not in TERMINAL_STATUSES:      # an Enrolled student's status never changes
+                lead.status = LeadStatus.VISITED
             lead.visitor_status = VisitorStatus.WAITING
             lead.center_visit_date = now
             lead.token_number = token_number
@@ -478,7 +491,7 @@ def public_student_enquiry_form(request, branch_id=None, slug=None):
             merged_cf.update(custom_payload)
             lead.custom_fields = merged_cf
             lead.notes = f"Walk-in token #{token_number} on {now.strftime('%d-%b-%Y %I:%M %p')}.\n" + (lead.notes or '')
-            update_fields = ['is_offline', 'category', 'status', 'visitor_status', 'center_visit_date',
+            update_fields = ['branch', 'is_offline', 'category', 'status', 'visitor_status', 'center_visit_date',
                              'token_number', 'custom_fields', 'notes', 'updated_at']
             if is_re_enquiry:
                 lead.notes = f"Re-enquiry visit via Walk-in QR Code on {now.strftime('%d-%b-%Y %I:%M %p')}.\n" + (lead.notes or '')

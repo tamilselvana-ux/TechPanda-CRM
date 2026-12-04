@@ -740,7 +740,7 @@
  </div>
  <div>
  <label style="display: block; font-size: 0.8rem; font-weight: 600; color: #334155; margin-bottom: 4px;">Mobile Phone *</label>
- <input type="text" name="phone" class="form-control" required placeholder="e.g. 9876543210" maxlength="10" pattern="[0-9]{10}">
+ <input type="tel" name="phone" id="newVisitorPhone" class="form-control" required inputmode="tel" placeholder="e.g. 9876543210" maxlength="16" data-testid="desk-phone" onpaste="setTimeout(() => { this.value = lastTenDigits(this.value); }, 0)" onblur="this.value = lastTenDigits(this.value)">
  </div>
  </div>
 
@@ -910,6 +910,13 @@ async function updateVisitorStatus(leadId, newStatus) {
  }
 }
 
+// Phone: "+91 93609 69029", "919360969029", "093609 69029" -> the LAST 10 digits (9360969029).
+// Never cut a longer number to its first 10 characters (that turned 919360969029 into 9193609690).
+function lastTenDigits(value) {
+ const digits = String(value || '').replace(/\D/g, '');
+ return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
 async function submitNewVisitor(e) {
  e.preventDefault();
  const form = document.getElementById('newVisitorForm');
@@ -920,7 +927,7 @@ async function submitNewVisitor(e) {
  const formData = new FormData(form);
  const payload = {
  name: formData.get('name'),
- phone: formData.get('phone'),
+ phone: lastTenDigits(formData.get('phone')),
  email: formData.get('email'),
  branch_id: formData.get('branch_id'),
  category: formData.get('category'),

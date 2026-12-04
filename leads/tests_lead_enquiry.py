@@ -5,7 +5,7 @@ from io import StringIO
 from unittest import mock
 
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -53,6 +53,7 @@ class LeadEnquiryIntakeTests(TestCase):
         self.assertEqual(repeat.duplicate_record, res.duplicate_record)
         self.assertIsNotNone(repeat.duplicate_record)
 
+    @override_settings(REENQUIRY_DAYS=10)   # checks the after-the-window path with a 10-day window
     def test_merge_after_10_days_writes_one_repeat_enquiry(self):
         old = Lead.objects.create(name="Chitra", phone="9840011003", source="Manual Entry",
                                   status=LeadStatus.LOST, branch=self.branch)
@@ -140,7 +141,7 @@ class GoogleCallPageTests(TestCase):
         self.assertEqual(Lead.objects.filter(phone__endswith="9840033001").count(), 1)
 
         self.client.force_login(self.admin)
-        resp = self.client.get(reverse("google_call_leads"), {"view": "calls"})   # one row per call
+        resp = self.client.get(reverse("google_call_leads"), {"view": "calls", "unverified": "1"})   # one row per call
         self.assertEqual(resp.status_code, 200)
         rows = list(resp.context["page"].object_list)
         self.assertEqual(len(rows), 1)
@@ -154,10 +155,10 @@ class GoogleCallPageTests(TestCase):
 
         # Date filter is on the call date, not the lead's creation date.
         d = timezone.localtime(row.occurred_at).date().isoformat()
-        resp = self.client.get(reverse("google_call_leads"), {"date_from": d, "date_to": d, "view": "calls"})
+        resp = self.client.get(reverse("google_call_leads"), {"date_from": d, "date_to": d, "view": "calls", "unverified": "1"})
         self.assertEqual(len(resp.context["page"].object_list), 1)
         today = timezone.localdate().isoformat()
-        resp = self.client.get(reverse("google_call_leads"), {"date_from": today, "date_to": today, "view": "calls"})
+        resp = self.client.get(reverse("google_call_leads"), {"date_from": today, "date_to": today, "view": "calls", "unverified": "1"})
         self.assertEqual(len(resp.context["page"].object_list), 0)
 
 
@@ -263,7 +264,7 @@ class GoogleCallCardsAddUpTests(TestCase):
 
     def test_fallback_numbers_cards_add_up_no_branch_card(self):
         self.client.force_login(self.admin)
-        resp = self.client.get(reverse("google_call_leads"))
+        resp = self.client.get(reverse("google_call_leads"), {"unverified": "1"})
         ctx = resp.context
         self.assertEqual(ctx["total"], 3)
         self.assertNotIn("no_branch_card", ctx)
@@ -310,9 +311,9 @@ class GoogleCallPageQueryCountTests(TestCase):
     def _count(self):
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
-        self.client.get(reverse("google_call_leads"))
+        self.client.get(reverse("google_call_leads"), {"unverified": "1"})
         with CaptureQueriesContext(connection) as ctx:
-            resp = self.client.get(reverse("google_call_leads"))
+            resp = self.client.get(reverse("google_call_leads"), {"unverified": "1"})
         self.assertEqual(resp.status_code, 200)
         return len(ctx.captured_queries), resp
 

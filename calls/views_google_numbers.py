@@ -87,7 +87,32 @@ def google_call_numbers(request):
         'unmapped': sum(1 for n in numbers if n.is_active and n.device_id is None),
         'unreported': [n for n in numbers if n.is_active and not n.reporting_phones],
         'any_reports': any(n.reporting_phones for n in numbers),
+        'phones': call_sync_phones(numbers),
     })
+
+
+def call_sync_phones(numbers):
+    """
+    Call Sync phones that take Google calls (mapped to a number, reporting numbers, or with synced calls):
+    user, app version, and whether the app sends the Google number with each call (v1.3+:
+    X-Google-Numbers header / receiving_number) - "sending number: yes / no".
+    """
+    from django.db.models import Count, Max, Q
+    mapped_ids = {n.device_id for n in numbers if n.device_id}
+    devices = (CallDevice.objects.select_related('user')
+               .annotate(n_calls=Count('calls'), last_call=Max('calls__started_at'),
+                         last_numbered_call=Max('calls__started_at', filter=~Q(calls__receiving_number='')))
+               .filter(Q(pk__in=mapped_ids) | ~Q(reported_numbers='') | Q(n_calls__gt=0))
+               .order_by('user__first_name', 'user__username'))
+    out = []
+    for d in devices:
+        reported = [format_google_number(x) for x in d.reported_numbers.split(',') if x]
+        out.append({
+            'device': d, 'user': d.user, 'app_version': d.app_version or '',
+            'sending_number': bool(reported) or bool(d.last_numbered_call and d.last_numbered_call == d.last_call),
+            'reported': reported, 'last_call': d.last_call, 'last_seen': d.last_seen_at,
+        })
+    return out
 
 
 def _annotate_reporting(numbers):

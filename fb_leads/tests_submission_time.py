@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from fb_leads.crm import push_to_crm
@@ -10,6 +10,7 @@ from fb_leads.models import FacebookLead
 from leads.models import Lead, LeadEnquiry
 
 
+@override_settings(REENQUIRY_DAYS=10)   # these tests check submission time vs push time with a 10-day window
 class FacebookSubmissionTimeTenDayRuleTests(TestCase):
     """
     The 10-day duplicate comparison uses when the person submitted the Meta form

@@ -2251,7 +2251,8 @@ def telecaller_leads_list(request):
 
 
 
-    leads_qs = leads_qs.order_by('-created_at', '-id')
+    from .assigned_order import newest_assigned_first
+    leads_qs = newest_assigned_first(leads_qs)   # newly assigned first
 
     from .utils import get_validated_page_size, ALLOWED_PAGE_SIZES
 
@@ -5016,13 +5017,15 @@ def admin_duplicate_leads_view(request):
 
         dup_branch = rec.branch.name if rec.branch else (rec.branch_name or 'N/A')
 
-        is_cross_branch_10day = (orig_branch != dup_branch and 'within 10 days' in (rec.notes or '').lower())
+        is_cross_branch_10day = (orig_branch != dup_branch and 'within' in (rec.notes or '').lower() and 'days' in (rec.notes or '').lower())
 
         diff_days_str = f"{int(diff_days)} days" if diff_days.is_integer() else f"{diff_days} days"
 
 
 
-        status_label = rec.status or ('DUPLICATE' if diff_days <= 10.0 else 'New Submission (>10 Days)')
+        from leads.routing import reenquiry_days
+        _window = reenquiry_days()
+        status_label = rec.status or ('DUPLICATE' if diff_days <= _window else f'New Submission (>{_window} Days)')
 
 
 
@@ -6832,7 +6835,8 @@ def counselor_leads_list(request):
         else:
             leads_qs = leads_qs.filter(status=status_filter)
 
-    leads_qs = leads_qs.order_by('-updated_at')
+    from .assigned_order import newest_assigned_first
+    leads_qs = newest_assigned_first(leads_qs)   # newly assigned first
 
     from .utils import get_validated_page_size, ALLOWED_PAGE_SIZES
 
@@ -10157,6 +10161,14 @@ def admin_walkin_create(request):
         if not existing_lead_id and (not name or not phone):
 
             return JsonResponse({'success': False, 'error': 'Name and Phone are required.'}, status=400)
+
+        if phone:
+            # Keep the LAST 10 digits ("+91 93609 69029" / "919360969029" -> 9360969029), never the first 10.
+            from .intake import phone10
+            clean_phone = phone10(phone)
+            if not clean_phone.startswith('+') and not re.fullmatch(r'[6-9]\d{9}', clean_phone or ''):
+                return JsonResponse({'success': False, 'error': 'Enter a valid 10-digit mobile number.'}, status=400)
+            phone = clean_phone
 
 
 

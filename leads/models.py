@@ -321,6 +321,14 @@ class Lead(models.Model):
         return f"{self.name} - {self.phone} ({self.status})"
 
     @property
+    def is_newly_assigned(self):
+        """Assigned in the last 24 hours: the "New" badge on telecaller / counselor lists."""
+        from django.utils import timezone
+        from .assigned_order import NEW_ASSIGNMENT_HOURS
+        return bool(self.assigned_at and
+                    timezone.now() - self.assigned_at <= timezone.timedelta(hours=NEW_ASSIGNMENT_HOURS))
+
+    @property
     def assigned_manager(self):
         """Backward-compat read-only alias for templates not yet updated to assigned_sales_head."""
         return self.assigned_sales_head
