@@ -534,15 +534,17 @@ def admin_leads_list(request):
 
 
 
-    view_counts = {
+    # Tab counts cached 60 s (leads/page_counters.py): shared ones per viewer scope + branch, "assigned to me"
+    # per user. Nothing invalidates them.
+    from .page_counters import cached as _cached_count, role_scope as _role_scope
+    _scope = (_role_scope(request.user), 'branch', selected_branch.pk if selected_branch else 'all')
+    _mine = _cached_count(('leads-tabs-mine', request.user.pk, *_scope[1:]),
+                          lambda: base_counts_qs.filter(user_assigned_q).count())
+    view_counts = _cached_count(('leads-tabs', *_scope), lambda: {
 
         'all_active': base_counts_qs.exclude(status__in=[LeadStatus.LOST, LeadStatus.CONVERTED]).count(),
 
         'all': base_counts_qs.count(),
-
-        'assigned_to_me': base_counts_qs.filter(user_assigned_q).count(),
-
-        'my_leads': base_counts_qs.filter(user_assigned_q).count(),
 
         'tnagar_meta': base_counts_qs.filter(
 
@@ -560,7 +562,8 @@ def admin_leads_list(request):
 
         ).count(),
 
-    }
+    })
+    view_counts = {**view_counts, 'assigned_to_me': _mine, 'my_leads': _mine}
 
 
 
@@ -805,8 +808,10 @@ def admin_leads_list(request):
 
     # Retry Assignments button: recent (ALLOCATION_RETRY_DAYS) pending leads, plus how many older ones.
     from .allocation_rules import retry_candidates, retry_days
-    pending_count = retry_candidates().count()
-    pending_older_count = max(0, retry_candidates(include_older=True).count() - pending_count)
+    pending_count, pending_older_count = _cached_count(
+        ('leads-retry', _role_scope(request.user)),
+        lambda: (lambda recent: (recent, max(0, retry_candidates(include_older=True).count() - recent)))(
+            retry_candidates().count()))
     pending_retry_days = retry_days()
     assignment_status_choices = [
 

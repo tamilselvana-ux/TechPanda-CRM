@@ -362,6 +362,11 @@ REENQUIRY_DAYS = int(os.getenv('REENQUIRY_DAYS', '30'))
 WHATSAPP_WEBHOOK_ASYNC = (os.getenv('WHATSAPP_WEBHOOK_ASYNC', 'true').lower() in ('1', 'true', 'yes')
                           and 'test' not in sys.argv[1:2])
 
+# Page-wide counters (All Leads tabs, Retry Assignments, sidebar follow-up badges) are cached this many
+# seconds per viewer scope (leads/page_counters.py). 0 = off; the test suite runs with it off.
+PAGE_COUNTERS_CACHE_SECONDS = (0 if 'test' in sys.argv[1:2]
+                               else int(os.getenv('PAGE_COUNTERS_CACHE_SECONDS', '60')))
+
 # GST & Tax Configuration
 DEFAULT_GST_RATE = os.getenv('DEFAULT_GST_RATE', '18.00')
 

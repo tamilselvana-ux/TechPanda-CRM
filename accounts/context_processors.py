@@ -73,8 +73,12 @@ def crm_context(request):
                 Q(manager=request.user) | Q(telecaller__branch_id__in=get_accessible_branch_ids(request.user))
             )
         
-        context['pending_followups_count'] = qs.count()
-        context['overdue_followups_count'] = qs.filter(follow_up_date__lt=today).count()
+        # Cached 60 s per scope: telecallers / sales heads see their own numbers, everyone else the shared ones.
+        from leads.page_counters import cached, role_scope
+        per_user = request.user.is_telecaller_user or request.user.is_sales_head_user
+        scope = ('followups', role_scope(request.user), request.user.pk if per_user else 'all', today)
+        context['pending_followups_count'], context['overdue_followups_count'] = cached(
+            scope, lambda: (qs.count(), qs.filter(follow_up_date__lt=today).count()))
         
         from activities.models import Notification
         context['unread_notifications_count'] = Notification.objects.filter(recipient=request.user, is_read=False).count()
