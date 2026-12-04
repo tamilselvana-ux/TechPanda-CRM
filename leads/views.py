@@ -534,15 +534,17 @@ def admin_leads_list(request):
 
 
 
-    view_counts = {
+    # Tab counts cached 60 s (leads/page_counters.py): shared ones per viewer scope + branch, "assigned to me"
+    # per user. Nothing invalidates them.
+    from .page_counters import cached as _cached_count, role_scope as _role_scope
+    _scope = (_role_scope(request.user), 'branch', selected_branch.pk if selected_branch else 'all')
+    _mine = _cached_count(('leads-tabs-mine', request.user.pk, *_scope[1:]),
+                          lambda: base_counts_qs.filter(user_assigned_q).count())
+    view_counts = _cached_count(('leads-tabs', *_scope), lambda: {
 
         'all_active': base_counts_qs.exclude(status__in=[LeadStatus.LOST, LeadStatus.CONVERTED]).count(),
 
         'all': base_counts_qs.count(),
-
-        'assigned_to_me': base_counts_qs.filter(user_assigned_q).count(),
-
-        'my_leads': base_counts_qs.filter(user_assigned_q).count(),
 
         'tnagar_meta': base_counts_qs.filter(
 
@@ -560,7 +562,8 @@ def admin_leads_list(request):
 
         ).count(),
 
-    }
+    })
+    view_counts = {**view_counts, 'assigned_to_me': _mine, 'my_leads': _mine}
 
 
 
@@ -670,9 +673,7 @@ def admin_leads_list(request):
 
         leads_qs = leads_qs.filter(category=category_filter)
 
-    if source_filter:
-
-        leads_qs = leads_qs.filter(_source_filter_q(source_filter))
+    # Source (with the date range below) is matched against the enquiry log: see leads.enquiry_filter.
 
     if channel_filter:
 
@@ -724,33 +725,11 @@ def admin_leads_list(request):
 
 
 
-    if date_from:
-
-        try:
-
-            d_from = datetime.strptime(date_from, '%Y-%m-%d').date()
-
-            dt_from = timezone.make_aware(datetime.combine(d_from, time.min))
-
-            leads_qs = leads_qs.filter(created_at__gte=dt_from)
-
-        except (ValueError, TypeError):
-
-            pass
-
-    if date_to:
-
-        try:
-
-            d_to = datetime.strptime(date_to, '%Y-%m-%d').date()
-
-            dt_to = timezone.make_aware(datetime.combine(d_to, time.max))
-
-            leads_qs = leads_qs.filter(created_at__lte=dt_to)
-
-        except (ValueError, TypeError):
-
-            pass
+    # Date + source: "Any enquiry" (default) = one enquiry of the lead inside the range AND of the source
+    # (EXISTS, so each lead once); "First enquiry only" = the lead's own created_at + first source (old behaviour).
+    from .enquiry_filter import filter_leads, match_mode
+    enquiry_match = match_mode(request.GET.get('match'))
+    leads_qs = filter_leads(leads_qs, date_from, date_to, source_filter, enquiry_match)
 
 
 
@@ -796,9 +775,20 @@ def admin_leads_list(request):
 
     page_size = get_validated_page_size(request, default=20)
 
-    paginator = Paginator(leads_qs, page_size)
+    # Two-step page: the page's lead ids first (index scan, no joins for the default sort), then the full rows
+    # with their related records for those ids only. One query that joined and sorted every wide lead row
+    # took ~6 s at 95k leads.
+    paginator = Paginator(leads_qs.values_list('id', flat=True), page_size)
 
     page_obj = paginator.get_page(request.GET.get('page'))
+    _page_ids = list(page_obj.object_list)
+    _rows = {ld.pk: ld for ld in leads_qs.filter(id__in=_page_ids)}
+    # "Matched enquiry" + "Times enquired" columns: two queries for the page
+    from .enquiry_filter import enquiry_info
+    page_obj.object_list = [_rows[i] for i in _page_ids if i in _rows]
+    _enq = enquiry_info(page_obj.object_list, date_from, date_to, source_filter, enquiry_match)
+    for _ld in page_obj.object_list:
+        _ld.enquiry_info = _enq.get(_ld.pk, {})
 
 
 
@@ -818,8 +808,10 @@ def admin_leads_list(request):
 
     # Retry Assignments button: recent (ALLOCATION_RETRY_DAYS) pending leads, plus how many older ones.
     from .allocation_rules import retry_candidates, retry_days
-    pending_count = retry_candidates().count()
-    pending_older_count = max(0, retry_candidates(include_older=True).count() - pending_count)
+    pending_count, pending_older_count = _cached_count(
+        ('leads-retry', _role_scope(request.user)),
+        lambda: (lambda recent: (recent, max(0, retry_candidates(include_older=True).count() - recent)))(
+            retry_candidates().count()))
     pending_retry_days = retry_days()
     assignment_status_choices = [
 
@@ -842,6 +834,7 @@ def admin_leads_list(request):
     return render(request, 'admin/leads_list.html', {
 
         'page_obj': page_obj,
+        'enquiry_match': enquiry_match,
 
         'managers': managers,
 
@@ -958,6 +951,14 @@ def api_filter_lead_count(request):
         leads_qs = Lead.objects.all()
 
     leads_qs, _ = _apply_telecrm_dynamic_filters(leads_qs, request)
+    # Same date + source matching as the All Leads list (enquiry log by default), so the count matches the rows.
+    from .enquiry_filter import filter_leads, match_mode
+    g = request.GET
+    leads_qs = filter_leads(
+        leads_qs,
+        (g.get('date_from') or g.get('from_date') or g.get('start_date') or '').strip(),
+        (g.get('date_to') or g.get('to_date') or g.get('end_date') or '').strip(),
+        g.get('source', '').strip(), match_mode(g.get('match')))
     return JsonResponse({'status': 'success', 'count': leads_qs.count()})
 
 
@@ -8085,6 +8086,13 @@ def export_leads_csv(request):
 
     user = request.user
     qs = Lead.objects.all().select_related('channel', 'product', 'branch', 'assigned_telecaller')
+    # Date + source filters (same matching as the All Leads list: any enquiry by default, ?match=first = old way)
+    from .enquiry_filter import enquiry_info, filter_leads, match_mode
+    g = request.GET
+    ef_from = (g.get('date_from') or g.get('from_date') or g.get('start_date') or '').strip()
+    ef_to = (g.get('date_to') or g.get('to_date') or g.get('end_date') or '').strip()
+    ef_source = g.get('source', '').strip()
+    ef_match = match_mode(g.get('match'))
 
     # Enforce role visibility
     if not (getattr(user, 'is_admin_user', False) or user.is_superuser or user.role in ('ADMIN', 'SUPERADMIN', 'MARKETING', UserRole.MARKETING)):
@@ -8132,9 +8140,6 @@ def export_leads_csv(request):
             else:
                 qs = qs.filter(channel__name__iexact=channel)
 
-        source = request.GET.get('source', '').strip()
-        if source:
-            qs = qs.filter(_source_filter_q(source))
 
         product = request.GET.get('product', '').strip()
         if product:
@@ -8147,19 +8152,7 @@ def export_leads_csv(request):
         date_from = (request.GET.get('date_from') or request.GET.get('from_date') or request.GET.get('start_date') or '').strip()
         date_to = (request.GET.get('date_to') or request.GET.get('to_date') or request.GET.get('end_date') or '').strip()
 
-        if date_from:
-            try:
-                d_from = datetime.strptime(date_from, '%Y-%m-%d').date()
-                qs = qs.filter(created_at__date__gte=d_from)
-            except ValueError:
-                pass
-
-        if date_to:
-            try:
-                d_to = datetime.strptime(date_to, '%Y-%m-%d').date()
-                qs = qs.filter(created_at__date__lte=d_to)
-            except ValueError:
-                pass
+        qs = filter_leads(qs, ef_from, ef_to, ef_source, ef_match)
 
         created_from = request.GET.get('created_from', '').strip()
         if created_from:
@@ -8180,8 +8173,27 @@ def export_leads_csv(request):
     export_format = request.GET.get('format', 'xlsx').lower()
     headers = [
         'ID', 'Name', 'Phone', 'Email', 'Branch', 'Source/Channel',
-        'Status', 'Product', 'Assigned Telecaller', 'WhatsApp Opt Out', 'Created At'
+        'Status', 'Product', 'Assigned Telecaller', 'WhatsApp Opt Out', 'Created At',
+        'Matched Enquiry', 'Matched Enquiry At', 'Times Enquired',
     ]
+
+    def export_rows():
+        """(lead, [matched enquiry, its time, times enquired]) in batches of 500 (2 queries per batch)."""
+        batch = []
+        for ld in qs.iterator(chunk_size=500):
+            batch.append(ld)
+            if len(batch) == 500:
+                yield from _with_enquiry(batch)
+                batch = []
+        yield from _with_enquiry(batch)
+
+    def _with_enquiry(batch):
+        info = enquiry_info(batch, ef_from, ef_to, ef_source, ef_match)
+        for ld in batch:
+            i = info.get(ld.pk, {})
+            at = i.get('at')
+            yield ld, [i.get('label') or '', timezone.localtime(at).strftime('%Y-%m-%d %H:%M:%S') if at else '',
+                       i.get('times', 0)]
 
     if export_format == 'csv':
         response = HttpResponse(content_type='text/csv; charset=utf-8')
@@ -8191,7 +8203,7 @@ def export_leads_csv(request):
         writer = csv.writer(response)
         writer.writerow(headers)
 
-        for ld in qs.iterator(chunk_size=500):
+        for ld, enquiry_cols in export_rows():
             writer.writerow([
                 ld.id,
                 _sanitize_cell_for_export(ld.name),
@@ -8203,7 +8215,8 @@ def export_leads_csv(request):
                 _sanitize_cell_for_export(ld.product.name if ld.product else ''),
                 _sanitize_cell_for_export(ld.assigned_telecaller.get_full_name() or ld.assigned_telecaller.username if ld.assigned_telecaller else 'Unassigned'),
                 'Yes' if getattr(ld, 'whatsapp_opt_out', False) else 'No',
-                ld.created_at.strftime('%Y-%m-%d %H:%M:%S') if ld.created_at else ''
+                ld.created_at.strftime('%Y-%m-%d %H:%M:%S') if ld.created_at else '',
+                *[_sanitize_cell_for_export(c) if isinstance(c, str) else c for c in enquiry_cols],
             ])
         return response
     else:
@@ -8220,7 +8233,7 @@ def export_leads_csv(request):
             cell.font = header_font
             cell.alignment = Alignment(horizontal="center", vertical="center")
 
-        for ld in qs.iterator(chunk_size=500):
+        for ld, enquiry_cols in export_rows():
             ws.append([
                 ld.id,
                 _sanitize_cell_for_export(ld.name),
@@ -8232,7 +8245,8 @@ def export_leads_csv(request):
                 _sanitize_cell_for_export(ld.product.name if ld.product else ''),
                 _sanitize_cell_for_export(ld.assigned_telecaller.get_full_name() or ld.assigned_telecaller.username if ld.assigned_telecaller else 'Unassigned'),
                 'Yes' if getattr(ld, 'whatsapp_opt_out', False) else 'No',
-                ld.created_at.strftime('%Y-%m-%d %H:%M:%S') if ld.created_at else ''
+                ld.created_at.strftime('%Y-%m-%d %H:%M:%S') if ld.created_at else '',
+                *[_sanitize_cell_for_export(c) if isinstance(c, str) else c for c in enquiry_cols],
             ])
 
         for col in ws.columns:

@@ -398,6 +398,7 @@ def _record_enquiry(result, *, source, channel_name, platform, branch, google_ca
                 branch=enq_branch,
                 google_call_number=num[:50],
                 source_detail=str(source_detail or '').strip()[:255],
+                source_label=str(source or '').strip()[:100],
                 provider_event_id=str(provider_event_id or '').strip()[:128],
                 is_new_lead=result.action_taken in _ENQUIRY_NEW_ACTIONS,
                 duplicate_record=result.duplicate_record,

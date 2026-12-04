@@ -67,6 +67,14 @@ def enquiry_source_for(source='', channel_name='', platform='') -> str:
     return EnquirySource.OTHER
 
 
+# Label for an enquiry whose own source name is unknown (written by code that only knows the family).
+SOURCE_LABELS = {
+    EnquirySource.META: 'Meta', EnquirySource.GOOGLE_CALL: 'Google Call', EnquirySource.TELECRM: 'TeleCRM',
+    EnquirySource.WEBSITE: 'Website', EnquirySource.GOOGLE_FORM: 'Google Form',
+    EnquirySource.GOOGLE_SHEET: 'Google Sheets', EnquirySource.MANUAL: 'Manual', EnquirySource.IMPORT: 'Import',
+}
+
+
 class LeadEnquiry(models.Model):
     lead = models.ForeignKey(
         'leads.Lead', on_delete=models.CASCADE, related_name='enquiries', db_index=True,
@@ -82,6 +90,9 @@ class LeadEnquiry(models.Model):
     )
     google_call_number = models.CharField(max_length=50, blank=True, default='', db_default='', db_index=True)
     source_detail = models.CharField(max_length=255, blank=True, default='', db_default='')
+    # The source as people know it ("Facebook", "WhatsApp", "Google Sheets", ...): the All Leads source filter
+    # matches enquiries on this. `source` above is the coarse family (meta, other, ...).
+    source_label = models.CharField(max_length=100, blank=True, default='', db_default='')
     provider_event_id = models.CharField(max_length=128, blank=True, default='', db_default='', db_index=True)
     is_new_lead = models.BooleanField(default=False, db_default=False)
     duplicate_record = models.ForeignKey(
@@ -110,9 +121,16 @@ class LeadEnquiry(models.Model):
             ),
         ]
         indexes = [
-            models.Index(fields=['source', 'occurred_at'], name='idx_enquiry_source_time'),
+            # All Leads "any enquiry" filter: EXISTS(enquiry of this lead, in the date range, of this source)
+            models.Index(fields=['source', 'occurred_at', 'lead'], name='idx_enquiry_src_time_lead'),
+            models.Index(fields=['source_label', 'occurred_at', 'lead'], name='idx_enquiry_label_time_lead'),
             models.Index(fields=['lead', 'occurred_at'], name='idx_enquiry_lead_time'),
         ]
+
+    def save(self, *args, **kwargs):
+        if not self.source_label:
+            self.source_label = SOURCE_LABELS.get(self.source, '')
+        super().save(*args, **kwargs)
 
     def __str__(self):
         kind = 'new' if self.is_new_lead else 'repeat'
