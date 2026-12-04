@@ -315,6 +315,8 @@ class Lead(models.Model):
         indexes = [
             models.Index(fields=['status', 'updated_at'], name='lead_stat_upd_idx'),
             models.Index(fields=['is_deleted', 'created_at'], name='lead_del_created_idx'),
+            # Reception desk: today's walk-ins and the walk-in-time sort
+            models.Index(fields=['center_visit_date'], name='lead_visit_date_idx'),
         ]
 
     def __str__(self):

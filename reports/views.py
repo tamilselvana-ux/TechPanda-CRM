@@ -27,6 +27,40 @@ from .services import (
 # ADMIN DASHBOARD (Section 15)
 # ==========================================
 
+PERFORMANCE_CACHE_SECONDS = 300
+
+
+def _performance_counts():
+    """
+    Per-user lead / call / follow-up counts for the admin dashboard performance tables: one GROUP BY query per
+    table (all-time, same numbers as the old joined Count(distinct) annotations), cached for 5 minutes.
+    """
+    from django.core.cache import cache
+    key = 'admin_dashboard:performance_counts:v1'
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+
+    def per_user(qs, field):
+        return dict(qs.exclude(**{f'{field}__isnull': True}).order_by().values(field)
+                    .annotate(n=Count('id')).values_list(field, 'n'))
+
+    live_leads = Lead.objects.all()                        # default manager: soft-deleted leads excluded
+    all_calls = CallHistory._base_manager.all()
+    all_followups = FollowUp._base_manager.all()
+    counts = {
+        'mgr_leads': per_user(live_leads, 'assigned_sales_head'),
+        'mgr_converted': per_user(live_leads.filter(status=LeadStatus.CONVERTED), 'assigned_sales_head'),
+        'mgr_calls': per_user(all_calls, 'manager'),
+        'mgr_followups': per_user(all_followups, 'manager'),
+        'tc_leads': per_user(live_leads, 'assigned_telecaller'),
+        'tc_calls': per_user(all_calls, 'telecaller'),
+        'tc_followups': per_user(all_followups, 'telecaller'),
+    }
+    cache.set(key, counts, PERFORMANCE_CACHE_SECONDS)
+    return counts
+
+
 @admin_required
 def admin_dashboard(request):
     today = timezone.now().date()
@@ -96,9 +130,12 @@ def admin_dashboard(request):
             pass
 
     # Real DB Metrics (Section 15 KPI cards)
-    total_leads = leads_qs.count()
-    new_leads = leads_qs.filter(status=LeadStatus.NEW).count()
-    active_leads = leads_qs.exclude(status__in=[LeadStatus.LOST, LeadStatus.CONVERTED]).count()
+    lead_kpis = leads_qs.aggregate(
+        total=Count('id'),
+        new=Count('id', filter=Q(status=LeadStatus.NEW)),
+        active=Count('id', filter=~Q(status__in=[LeadStatus.LOST, LeadStatus.CONVERTED])),
+    )
+    total_leads, new_leads, active_leads = lead_kpis['total'], lead_kpis['new'], lead_kpis['active']
 
     manager_performance = User.objects.filter(role=UserRole.SALES_HEAD)
     telecaller_performance = User.objects.filter(role=UserRole.TELECALLER).select_related('counselor')
@@ -117,14 +154,15 @@ def admin_dashboard(request):
         telecaller_performance = telecaller_performance.filter(branch=selected_branch)
         activities_qs = activities_qs.filter(user__branch=selected_branch)
     else:
-        total_managers = User.objects.filter(role=UserRole.SALES_HEAD).count()
-        total_branch_heads = User.objects.filter(role=UserRole.BRANCH_HEAD).count()
-        total_branch_admins = User.objects.filter(role=UserRole.BRANCH_ADMIN).count()
-        total_counselors = User.objects.filter(role=UserRole.COUNSELOR).count()
-        total_telecallers = User.objects.filter(role=UserRole.TELECALLER).count()
-        total_receptionists = User.objects.filter(role=UserRole.RECEPTIONIST).count()
-        total_accountants = User.objects.filter(role=UserRole.ACCOUNTANT).count()
-        total_staff = User.objects.count()
+        by_role = dict(User.objects.order_by().values('role').annotate(n=Count('id')).values_list('role', 'n'))
+        total_managers = by_role.get(UserRole.SALES_HEAD, 0)
+        total_branch_heads = by_role.get(UserRole.BRANCH_HEAD, 0)
+        total_branch_admins = by_role.get(UserRole.BRANCH_ADMIN, 0)
+        total_counselors = by_role.get(UserRole.COUNSELOR, 0)
+        total_telecallers = by_role.get(UserRole.TELECALLER, 0)
+        total_receptionists = by_role.get(UserRole.RECEPTIONIST, 0)
+        total_accountants = by_role.get(UserRole.ACCOUNTANT, 0)
+        total_staff = sum(by_role.values())
 
     pending_followups = followups_qs.filter(status=FollowUpStatus.PENDING, follow_up_date__gte=today).count()
     overdue_followups = followups_qs.filter(
@@ -138,20 +176,21 @@ def admin_dashboard(request):
     total_channels = Channel.objects.count()
     total_branches = Branch.objects.count()
 
-    # Manager Performance Table
-    manager_performance = manager_performance.annotate(
-        lead_count=Count('manager_leads', filter=Q(manager_leads__is_deleted=False), distinct=True),
-        call_count=Count('manager_calls', distinct=True),
-        followup_count=Count('manager_followups', distinct=True),
-        converted_count=Count('manager_leads', filter=(Q(manager_leads__status=LeadStatus.CONVERTED)) & Q(manager_leads__is_deleted=False), distinct=True)
-    )
-
-    # Telecaller Performance Table
-    telecaller_performance = telecaller_performance.annotate(
-        lead_count=Count('telecaller_leads', filter=Q(telecaller_leads__is_deleted=False), distinct=True),
-        call_count=Count('telecaller_calls', distinct=True),
-        followup_count=Count('telecaller_followups', distinct=True)
-    )
+    # Manager / Telecaller Performance Tables.
+    # One GROUP BY query per related table (cached 5 min) instead of one query joining leads x calls x
+    # follow-ups per user: that join multiplied the rows (191 s on prod with ~99k leads).
+    counts = _performance_counts()
+    manager_performance = list(manager_performance)
+    for m in manager_performance:
+        m.lead_count = counts['mgr_leads'].get(m.pk, 0)
+        m.call_count = counts['mgr_calls'].get(m.pk, 0)
+        m.followup_count = counts['mgr_followups'].get(m.pk, 0)
+        m.converted_count = counts['mgr_converted'].get(m.pk, 0)
+    telecaller_performance = list(telecaller_performance)
+    for t in telecaller_performance:
+        t.lead_count = counts['tc_leads'].get(t.pk, 0)
+        t.call_count = counts['tc_calls'].get(t.pk, 0)
+        t.followup_count = counts['tc_followups'].get(t.pk, 0)
 
     # Recent Records
     recent_leads = leads_qs.select_related('channel', 'assigned_sales_head', 'assigned_telecaller').order_by('-created_at')[:6]
@@ -186,10 +225,12 @@ def admin_dashboard(request):
         except ValueError:
             pass
 
-    total_enrolled = enrollments_qs.count()
-    total_revenue = enrollments_qs.aggregate(s=Sum('total_payable'))['s'] or Decimal('0.00')
-    total_collections = enrollments_qs.aggregate(s=Sum('total_paid'))['s'] or Decimal('0.00')
-    total_outstanding = enrollments_qs.aggregate(s=Sum('outstanding_balance'))['s'] or Decimal('0.00')
+    enr = enrollments_qs.aggregate(n=Count('id'), revenue=Sum('total_payable'), paid=Sum('total_paid'),
+                                   outstanding=Sum('outstanding_balance'))
+    total_enrolled = enr['n']
+    total_revenue = enr['revenue'] or Decimal('0.00')
+    total_collections = enr['paid'] or Decimal('0.00')
+    total_outstanding = enr['outstanding'] or Decimal('0.00')
     total_overdue_installments = Installment.objects.filter(enrollment__in=enrollments_qs, status=InstallmentStatus.OVERDUE).count()
 
     return render(request, 'admin_dashboard/dashboard.html', {

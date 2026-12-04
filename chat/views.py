@@ -569,34 +569,10 @@ class WhatsAppWebhookView(View):
             logger.error(f"Malformed webhook JSON: {exc}")
             return HttpResponse("Bad Request", status=400)
 
-        # Resiliently handle both standard production payloads (entry -> changes) and Meta test console payloads (root field/value)
-        changes_list = []
-        if 'field' in payload and 'value' in payload:
-            changes_list.append(payload)
-        else:
-            entries = payload.get('entry', [])
-            for entry in entries:
-                changes_list.extend(entry.get('changes', []))
-
-        for change in changes_list:
-            value = change.get('value', {})
-            field = change.get('field', '')
-
-            if field == 'messages':
-                # Incoming user messages
-                if 'messages' in value:
-                    try:
-                        process_incoming_message(value)
-                    except Exception as exc:
-                        logger.error(f"Error processing incoming message: {exc}", exc_info=True)
-
-                # Outbound status changes (sent, delivered, read, failed)
-                if 'statuses' in value:
-                    for status_item in value.get('statuses', []):
-                        try:
-                            process_message_status(status_item)
-                        except Exception as exc:
-                            logger.error(f"Error processing message status: {exc}", exc_info=True)
+        # Answer Meta at once: store the verified payload and process it after the response (background worker,
+        # retried by the scheduler). WHATSAPP_WEBHOOK_ASYNC=False processes inline as before.
+        from chat.webhook_inbox import enqueue
+        enqueue(payload)
 
         return HttpResponse("EVENT_RECEIVED", status=200)
 

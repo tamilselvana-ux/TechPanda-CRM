@@ -834,5 +834,4 @@ class WhatsAppCampaignRecipient(models.Model):
     def __str__(self):
         return f"Campaign #{self.campaign_id} -> {self.lead_name} ({self.phone_number}) [{self.status}]"
 
-
-
+from .models_webhook import WhatsAppWebhookInbox  # noqa: E402,F401
