@@ -112,6 +112,9 @@ class EnquiryFilterTests(TestCase):
 
 class LeadWithoutEnquiryTests(TestCase):
     def test_lead_without_enquiries_uses_its_own_date_and_source(self):
+        from django.core.cache import cache
+        from leads.enquiry_filter import NO_ENQUIRY_CACHE_KEY
+        cache.delete(NO_ENQUIRY_CACHE_KEY)
         admin = User.objects.create_user(username='ef_admin3', password='x', role=UserRole.ADMIN,
                                          is_staff=True, is_superuser=True)
         self.client.force_login(admin)

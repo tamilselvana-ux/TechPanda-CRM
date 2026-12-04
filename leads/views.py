@@ -772,12 +772,17 @@ def admin_leads_list(request):
 
     page_size = get_validated_page_size(request, default=20)
 
-    paginator = Paginator(leads_qs, page_size)
+    # Two-step page: the page's lead ids first (index scan, no joins for the default sort), then the full rows
+    # with their related records for those ids only. One query that joined and sorted every wide lead row
+    # took ~6 s at 95k leads.
+    paginator = Paginator(leads_qs.values_list('id', flat=True), page_size)
 
     page_obj = paginator.get_page(request.GET.get('page'))
+    _page_ids = list(page_obj.object_list)
+    _rows = {ld.pk: ld for ld in leads_qs.filter(id__in=_page_ids)}
     # "Matched enquiry" + "Times enquired" columns: two queries for the page
     from .enquiry_filter import enquiry_info
-    page_obj.object_list = list(page_obj.object_list)
+    page_obj.object_list = [_rows[i] for i in _page_ids if i in _rows]
     _enq = enquiry_info(page_obj.object_list, date_from, date_to, source_filter, enquiry_match)
     for _ld in page_obj.object_list:
         _ld.enquiry_info = _enq.get(_ld.pk, {})

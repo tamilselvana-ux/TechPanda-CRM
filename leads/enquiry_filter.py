@@ -4,8 +4,8 @@ from __future__ import annotations
 All Leads date + source filters against the enquiry log (LeadEnquiry).
 
 match = 'any' (default): a lead is listed when ONE of its enquiries is inside the date range AND of the chosen
-source (EXISTS on the same enquiry row), so a lead first seen on Facebook who sent a WhatsApp enquiry on 02/12
-is found by "WhatsApp + 02/12". The lead appears once (EXISTS, no join) and counts are distinct leads.
+source (the same enquiry row: id IN the lead ids of enquiries matching both), so a lead first seen on Facebook who sent a WhatsApp enquiry on 02/12
+is found by "WhatsApp + 02/12". The lead appears once (IN, no join) and counts are distinct leads.
 A lead without any enquiry row (data gap) falls back to its own created_at + first source.
 match = 'first': the old behaviour - the lead's own created_at and first source.
 The lead's main source (Lead.source = first source) is never changed.
@@ -41,6 +41,14 @@ def lead_source_q(value) -> Q:
     return Q(source__icontains=value) | (Q(source='') & Q(channel__name__icontains=value))
 
 
+def matching_labels(source) -> list:
+    """Enquiry labels containing the chosen source ("Meta" -> Meta, Meta Ads). Read from the label index, so the
+    enquiry filter below can match exact labels (index range scans) instead of LIKE '%..%' on every row."""
+    from .models_enquiry import LeadEnquiry
+    return list(LeadEnquiry.objects.filter(source_label__icontains=source).order_by()
+                .values_list('source_label', flat=True).distinct())
+
+
 def enquiry_q(start=None, end=None, source='') -> Q:
     q = Q()
     if start:
@@ -48,8 +56,23 @@ def enquiry_q(start=None, end=None, source='') -> Q:
     if end:
         q &= Q(occurred_at__lte=end)
     if source:
-        q &= Q(source_label__icontains=source)
+        q &= Q(source_label__in=matching_labels(source))
     return q
+
+
+NO_ENQUIRY_CACHE_KEY = 'leads:any_lead_without_enquiry'
+
+
+def any_lead_without_enquiry() -> bool:
+    """Whether some live lead has no enquiry row (cached 10 minutes; normally False - every intake logs one)."""
+    from django.core.cache import cache
+    from .models import Lead
+    from .models_enquiry import LeadEnquiry
+    found = cache.get(NO_ENQUIRY_CACHE_KEY)
+    if found is None:
+        found = Lead.objects.filter(~Exists(LeadEnquiry.objects.filter(lead_id=OuterRef('pk')))).exists()
+        cache.set(NO_ENQUIRY_CACHE_KEY, found, 600)
+    return found
 
 
 def filter_leads(qs, date_from='', date_to='', source='', mode=MATCH_ANY):
@@ -67,7 +90,10 @@ def filter_leads(qs, date_from='', date_to='', source='', mode=MATCH_ANY):
         return qs
     if not (start or end or source):
         return qs
-    matching = LeadEnquiry.objects.filter(lead_id=OuterRef('pk')).filter(enquiry_q(start, end, source))
+    # id IN (lead ids of the matching enquiries): one index range scan, then the lead primary key.
+    matched = Q(id__in=LeadEnquiry.objects.filter(enquiry_q(start, end, source)).values('lead_id'))
+    if not any_lead_without_enquiry():
+        return qs.filter(matched)
     # A lead with no enquiry row at all (data gap) is matched on its own created_at + first source instead.
     own = Q()
     if source:
@@ -77,7 +103,7 @@ def filter_leads(qs, date_from='', date_to='', source='', mode=MATCH_ANY):
     if end:
         own &= Q(created_at__lte=end)
     no_enquiries = ~Exists(LeadEnquiry.objects.filter(lead_id=OuterRef('pk')))
-    return qs.filter(Q(Exists(matching)) | (Q(no_enquiries) & own))
+    return qs.filter(matched | (Q(no_enquiries) & own))
 
 
 def enquiry_info(leads, date_from='', date_to='', source='', mode=MATCH_ANY) -> dict:
