@@ -1,0 +1,45 @@
+{% extends 'base.html' %}
+{% block title %}Team Call Log - TechPanda CRM{% endblock %}
+{% block content %}
+{% include 'team_lead/_style.html' %}
+<div class="tl-head">
+  <div><h1>Team Call Log</h1>
+    <p>{{ page_obj.paginator.count }} call{{ page_obj.paginator.count|pluralize }} &middot; {{ d_from|date:"d M Y" }}{% if d_to != d_from %} to {{ d_to|date:"d M Y" }}{% endif %}</p></div>
+  <a class="btn btn-secondary btn-sm" href="{% url 'call_recordings_list' %}">Call recordings</a>
+</div>
+<form method="get" class="tl-card tl-filters">
+  <div><label for="c-from">From</label><input id="c-from" type="date" name="from" value="{{ d_from|date:'Y-m-d' }}" class="form-control form-control-sm"></div>
+  <div><label for="c-to">To</label><input id="c-to" type="date" name="to" value="{{ d_to|date:'Y-m-d' }}" class="form-control form-control-sm"></div>
+  <div><label for="c-tc">Telecaller</label>
+    <select id="c-tc" name="tc" class="form-select form-select-sm"><option value="">Whole team</option>
+      {% for t in telecallers %}<option value="{{ t.id }}" {% if f.tc == t.id|stringformat:'s' %}selected{% endif %}>{{ t.get_full_name|default:t.username }}</option>{% endfor %}
+    </select></div>
+  <div><label for="c-conn">Calls</label>
+    <select id="c-conn" name="connected" class="form-select form-select-sm"><option value="">All</option><option value="1" {% if f.connected == '1' %}selected{% endif %}>Connected only</option></select></div>
+  <button class="btn btn-primary btn-sm" type="submit">Filter</button>
+</form>
+<div class="tl-card tl-table-wrap">
+  <table class="tl-table" data-testid="tl-calls-table">
+    <thead><tr><th>Time</th><th>Telecaller</th><th>Lead</th><th>Status</th><th class="num">Talk time (s)</th><th>Recording</th></tr></thead>
+    <tbody>
+    {% for c in page_obj.object_list %}
+      <tr>
+        <td>{{ c.call_started_at|date:"d M Y H:i" }}</td>
+        <td>{{ c.caller.get_full_name|default:c.caller.username }}</td>
+        <td>{% if c.lead %}<a href="{% url 'team_lead_lead_detail' c.lead_id %}">{{ c.lead.name|default:c.lead.phone }}</a>{% endif %}</td>
+        <td>{{ c.call_status }}</td>
+        <td class="num">{{ c.duration }}</td>
+        <td>{% if c.has_recording and c.lead_id %}<a href="{% url 'team_lead_lead_detail' c.lead_id %}#recordings">Listen</a>{% endif %}</td>
+      </tr>
+    {% empty %}<tr><td colspan="6" class="tl-muted">No calls in this range.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if page_obj.paginator.num_pages > 1 %}
+<div class="tl-filters">
+  {% if page_obj.has_previous %}<a class="btn btn-secondary btn-sm" href="?{{ page_query }}&page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+  <span class="tl-muted">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+  {% if page_obj.has_next %}<a class="btn btn-secondary btn-sm" href="?{{ page_query }}&page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

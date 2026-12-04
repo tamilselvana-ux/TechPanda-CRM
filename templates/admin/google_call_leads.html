@@ -85,7 +85,7 @@
         {% if include_unverified %}Showing verified and unverified (old app) calls.{% else %}Verified calls only: the Call Sync app reported the Google number.{% endif %}
         Repeat calls within 2 minutes count as one.</p>
     </div>
-    <a class="btn btn-sm btn-outline-primary" href="?{% if page_query %}{{ page_query }}&{% endif %}export=csv" data-testid="gc-export-csv">Export CSV</a>
+    {% if can_export %}<a class="btn btn-sm btn-outline-primary" href="?{% if page_query %}{{ page_query }}&{% endif %}export=csv" data-testid="gc-export-csv">Export CSV</a>{% endif %}
   </div>
 
   <div class="gc-kpis" data-testid="gc-kpis">

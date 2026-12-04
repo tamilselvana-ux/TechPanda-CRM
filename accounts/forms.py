@@ -247,6 +247,12 @@ class AdminCreateUserForm(forms.ModelForm):
         widget=forms.Select(attrs={'class': 'form-select', 'id': 'id_counselor'}),
         empty_label="-- Select Counselor (Required for Telecallers) --"
     )
+    team_telecallers = forms.ModelMultipleChoiceField(
+        queryset=None,
+        required=False,
+        widget=forms.SelectMultiple(attrs={'class': 'form-select', 'id': 'id_team_telecallers', 'size': 8}),
+        help_text="Telecaller Lead only: the telecallers in this team. Leave empty for all telecallers.",
+    )
 
     class Meta:
         model = User
@@ -264,8 +270,15 @@ class AdminCreateUserForm(forms.ModelForm):
         from branches.models import Branch
         self.fields['branch'].queryset = allowed_branches if allowed_branches is not None else Branch.objects.filter(status='Active')
         self.fields['counselor'].queryset = User.objects.filter(role=UserRole.COUNSELOR, is_active=True).order_by('first_name', 'username')
+        self.fields['team_telecallers'].queryset = User.objects.filter(role=UserRole.TELECALLER).order_by('first_name', 'username')
         if not self.instance.pk:
             self.fields['is_active'].initial = True
+
+    def clean_team_telecallers(self):
+        team = self.cleaned_data.get('team_telecallers')
+        if self.cleaned_data.get('role') != UserRole.TELECALLER_LEAD:
+            return User.objects.none()
+        return team
 
     def clean_username(self):
         username = (self.cleaned_data.get('username') or '').strip()
@@ -334,6 +347,8 @@ class AdminCreateUserForm(forms.ModelForm):
 
         if commit:
             user.save()
+            if role == UserRole.TELECALLER_LEAD:
+                user.team_telecallers.set(self.cleaned_data.get('team_telecallers') or [])
             # If Sales Head, attach branch access
             if role == UserRole.SALES_HEAD and user.branch:
                 from branches.models import SalesHeadBranchAccess
@@ -376,7 +391,8 @@ class AdminUserEditForm(forms.ModelForm):
 
     class Meta:
         model = User
-        fields = ['first_name', 'last_name', 'email', 'phone', 'role', 'branch', 'counselor', 'is_active']
+        fields = ['first_name', 'last_name', 'email', 'phone', 'role', 'branch', 'counselor', 'team_telecallers',
+                  'is_active']
         widgets = {
             'first_name': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'First Name'}),
             'last_name': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Last Name'}),
@@ -390,6 +406,18 @@ class AdminUserEditForm(forms.ModelForm):
         from branches.models import Branch
         self.fields['branch'].queryset = allowed_branches if allowed_branches is not None else Branch.objects.filter(status='Active')
         self.fields['counselor'].queryset = User.objects.filter(role=UserRole.COUNSELOR, is_active=True).order_by('first_name', 'username')
+        self.fields['team_telecallers'].required = False
+        self.fields['team_telecallers'].widget = forms.SelectMultiple(
+            attrs={'class': 'form-select', 'id': 'id_team_telecallers', 'size': 8})
+        self.fields['team_telecallers'].help_text = (
+            "Telecaller Lead only: the telecallers in this team. Leave empty for all telecallers.")
+        self.fields['team_telecallers'].queryset = User.objects.filter(role=UserRole.TELECALLER).order_by('first_name', 'username')
+
+    def clean_team_telecallers(self):
+        team = self.cleaned_data.get('team_telecallers')
+        if self.cleaned_data.get('role') != UserRole.TELECALLER_LEAD:
+            return User.objects.none()
+        return team
 
     def clean_email(self):
         email = (self.cleaned_data.get('email') or '').strip()

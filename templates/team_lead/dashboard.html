@@ -1,0 +1,70 @@
+{% extends 'base.html' %}
+{% block title %}Team Lead Dashboard - TechPanda CRM{% endblock %}
+{% block content %}
+{% include 'team_lead/_style.html' %}
+<div class="tl-head">
+  <div>
+    <h1>Team Dashboard</h1>
+    <p>{% if is_today %}Today{% else %}{{ d_from|date:"d M Y" }} to {{ d_to|date:"d M Y" }}{% endif %} &middot; {{ rows|length }} telecaller{{ rows|length|pluralize }} &middot;
+      <a href="{% url 'team_lead_leads' %}?tc=unassigned" data-testid="tl-unassigned">{{ unassigned_count }} unassigned lead{{ unassigned_count|pluralize }}</a></p>
+  </div>
+  <form method="get" class="tl-filters" data-testid="tl-date-form">
+    <div><label for="tl-from">From</label><input id="tl-from" type="date" name="from" value="{{ d_from|date:'Y-m-d' }}" class="form-control form-control-sm"></div>
+    <div><label for="tl-to">To</label><input id="tl-to" type="date" name="to" value="{{ d_to|date:'Y-m-d' }}" class="form-control form-control-sm"></div>
+    <button class="btn btn-primary btn-sm" type="submit">Apply</button>
+    {% if not is_today %}<a class="btn btn-secondary btn-sm" href="{% url 'team_lead_dashboard' %}">Today</a>{% endif %}
+  </form>
+</div>
+
+<div class="tl-card tl-table-wrap">
+  <table class="tl-table" data-testid="tl-dashboard-table">
+    <thead><tr>
+      <th>Telecaller</th><th>Duty</th>
+      <th class="num">Leads assigned</th><th class="num">Not called in {{ not_called_minutes }} min</th>
+      <th class="num">Calls made</th><th class="num">Connected</th><th class="num">Talk time</th>
+      <th class="num">Follow-ups due</th><th class="num">Overdue</th>
+      <th class="num">Interested</th><th class="num">Walk-ins booked</th><th class="num">Enrolled</th>
+    </tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr data-testid="tl-row-{{ r.id }}">
+        <td>{{ r.name }}</td>
+        <td>
+          <form method="post" action="{% url 'team_lead_duty_toggle' r.id %}" style="display:inline">{% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <button type="submit" class="btn btn-sm" style="padding:0;border:0;background:none" data-testid="tl-duty-{{ r.id }}" title="Switch duty">
+              <span class="tl-pill {% if r.on_duty %}on{% else %}off{% endif %}">{% if r.on_duty %}On Duty{% else %}Out of Office{% endif %}</span></button>
+          </form>
+        </td>
+        <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?tc={{ r.id }}&metric=assigned&{{ range_query }}" data-testid="tl-assigned-{{ r.id }}">{{ r.assigned }}</a></td>
+        <td class="num"><a class="num-link {% if r.not_called %}tl-warn{% endif %}" href="{% url 'team_lead_leads' %}?tc={{ r.id }}&metric=not_called&{{ range_query }}" data-testid="tl-not-called-{{ r.id }}">{{ r.not_called }}</a></td>
+        <td class="num"><a class="num-link" href="{% url 'team_lead_calls' %}?tc={{ r.id }}&{{ range_query }}" data-testid="tl-calls-{{ r.id }}">{{ r.calls }}</a></td>
+        <td class="num"><a class="num-link" href="{% url 'team_lead_calls' %}?tc={{ r.id }}&connected=1&{{ range_query }}" data-testid="tl-connected-{{ r.id }}">{{ r.connected }}</a></td>
+        <td class="num"><a class="num-link" href="{% url 'team_lead_calls' %}?tc={{ r.id }}&connected=1&{{ range_query }}">{{ r.talk_display }}</a></td>
+        <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?tc={{ r.id }}&metric=due&{{ range_query }}" data-testid="tl-due-{{ r.id }}">{{ r.due }}</a></td>
+        <td class="num"><a class="num-link {% if r.overdue %}tl-warn{% endif %}" href="{% url 'team_lead_leads' %}?tc={{ r.id }}&metric=overdue&{{ range_query }}" data-testid="tl-overdue-{{ r.id }}">{{ r.overdue }}</a></td>
+        <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?tc={{ r.id }}&metric=interested&{{ range_query }}" data-testid="tl-interested-{{ r.id }}">{{ r.interested }}</a></td>
+        <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?tc={{ r.id }}&metric=walkins&{{ range_query }}" data-testid="tl-walkins-{{ r.id }}">{{ r.walkins }}</a></td>
+        <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?tc={{ r.id }}&metric=enrolled&{{ range_query }}" data-testid="tl-enrolled-{{ r.id }}">{{ r.enrolled }}</a></td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="12" class="tl-muted">No active telecallers in your team.</td></tr>
+    {% endfor %}
+    </tbody>
+    {% if rows %}<tfoot><tr>
+      <td>Team total</td><td></td>
+      <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?metric=assigned&{{ range_query }}">{{ totals.assigned }}</a></td>
+      <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?metric=not_called&{{ range_query }}">{{ totals.not_called }}</a></td>
+      <td class="num"><a class="num-link" href="{% url 'team_lead_calls' %}?{{ range_query }}">{{ totals.calls }}</a></td>
+      <td class="num"><a class="num-link" href="{% url 'team_lead_calls' %}?connected=1&{{ range_query }}">{{ totals.connected }}</a></td>
+      <td class="num">{{ talk_total }}</td>
+      <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?metric=due&{{ range_query }}">{{ totals.due }}</a></td>
+      <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?metric=overdue&{{ range_query }}">{{ totals.overdue }}</a></td>
+      <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?metric=interested&{{ range_query }}">{{ totals.interested }}</a></td>
+      <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?metric=walkins&{{ range_query }}">{{ totals.walkins }}</a></td>
+      <td class="num"><a class="num-link" href="{% url 'team_lead_leads' %}?metric=enrolled&{{ range_query }}">{{ totals.enrolled }}</a></td>
+    </tr></tfoot>{% endif %}
+  </table>
+  <p class="tl-muted" style="margin-top:8px">Not called = assigned at least {{ not_called_minutes }} minutes ago with no call within {{ not_called_minutes }} minutes of assignment. Connected = calls with talk time. Overdue = pending follow-ups dated before today. Numbers refresh every minute.</p>
+</div>
+{% endblock %}

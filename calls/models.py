@@ -96,6 +96,8 @@ class CallHistory(models.Model):
         indexes = [
             models.Index(fields=['caller', 'call_started_at'], name='call_caller_start_idx'),
             models.Index(fields=['lead', 'call_started_at'], name='call_lead_start_idx'),
+            # Team lead dashboard: calls / connected / talk time per caller from the index alone
+            models.Index(fields=['caller', 'call_started_at', 'duration'], name='call_caller_start_dur_idx'),
         ]
 
     def __str__(self):

@@ -317,6 +317,8 @@ class Lead(models.Model):
             models.Index(fields=['is_deleted', 'created_at'], name='lead_del_created_idx'),
             # Reception desk: today's walk-ins and the walk-in-time sort
             models.Index(fields=['center_visit_date'], name='lead_visit_date_idx'),
+            # Team lead dashboard: leads assigned per telecaller in a date range
+            models.Index(fields=['assigned_telecaller', 'assigned_at'], name='lead_tc_assigned_idx'),
         ]
 
     def __str__(self):
@@ -595,6 +597,10 @@ class LeadStatusHistory(models.Model):
     class Meta:
         ordering = ['-created_at']
         verbose_name_plural = 'Lead status histories'
+        indexes = [
+            # Team lead dashboard: interested / walk-ins / enrolled in a date range
+            models.Index(fields=['new_status', 'created_at', 'lead'], name='status_hist_new_time_idx'),
+        ]
 
     def __str__(self):
         return f"{self.lead_id}: {self.old_status or '-'} -> {self.new_status} ({self.created_at:%Y-%m-%d %H:%M})"

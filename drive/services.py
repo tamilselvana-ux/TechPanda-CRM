@@ -110,6 +110,11 @@ def get_user_recordings_queryset(user):
     if user.is_counselor_user:
         return base.filter(lead__assigned_counselor=user)
 
+    if getattr(user, 'is_telecaller_lead_user', False):
+        from accounts.team_lead import lead_scope_q, team_telecaller_ids
+        return base.filter(Q(lead__isnull=False) & lead_scope_q(user, 'lead__')
+                           | Q(telecaller_id__in=team_telecaller_ids(user))).distinct()
+
     if user.is_telecaller_user:
         return base.filter(Q(telecaller=user) | Q(lead__assigned_telecaller=user)).distinct()
 

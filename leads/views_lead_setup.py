@@ -67,6 +67,16 @@ def _check_branch_access(user, branch):
         raise _Invalid("Access denied: you do not have permission to manage lead allocation for this branch.", 403)
 
 
+def _check_team_rows(user, changed_telecaller_ids):
+    """Telecaller Lead: may only change allocation rows of their own team's telecallers."""
+    from accounts.team_lead import is_team_lead, team_telecaller_ids
+    if not is_team_lead(user):
+        return
+    outside = set(changed_telecaller_ids) - set(team_telecaller_ids(user))
+    if outside:
+        raise _Invalid("Access denied: you can only change the allocation of your own team's telecallers.", 403)
+
+
 def _assign_recent_pending(branch, user):
     """After a save: assign this branch's recent Pending leads (never already-assigned ones)."""
     from .assignment import assign_new_lead
@@ -147,6 +157,9 @@ def _save_branch_allocation(request):
 
     existing = {s.telecaller_id: s for s in TelecallerLeadSetup.objects.filter(branch=branch, source=source)}
     unticked = [s.telecaller for s in existing.values() if s.is_active and s.telecaller_id not in pct_map]
+    before = {tc_id: s.assignment_percentage for tc_id, s in existing.items() if s.is_active}
+    _check_team_rows(request.user, [tc_id for tc_id in set(before) | set(pct_map)
+                                    if before.get(tc_id) != pct_map.get(tc_id)])
     open_count = sum(open_leads_qs(tc, branch).count() for tc in unticked)
     if open_count and str(request.POST.get('confirm_redistribute', '')).lower() not in TRUE:
         names = ', '.join(tc.get_full_name() or tc.username for tc in unticked)
@@ -197,6 +210,7 @@ def _save_assignment(request):
     telecaller = User.objects.filter(pk=request.POST.get('telecaller_id') or 0, role=UserRole.TELECALLER).first()
     if telecaller is None:
         raise _Invalid("Please select a telecaller.")
+    _check_team_rows(request.user, [telecaller.pk])
     try:
         pct = int(str(request.POST.get('assignment_percentage', '0')).strip() or 0)
     except ValueError:
@@ -246,6 +260,7 @@ def _save_all_assignments(request):
         raise _Invalid("Some allocation rows no longer exist. Reload the page.")
     for row in rows:
         _check_branch_access(request.user, row.branch)
+    _check_team_rows(request.user, [row.telecaller_id for row in rows if changes[row.pk] != row.assignment_percentage])
 
     groups = {}
     for row in rows:

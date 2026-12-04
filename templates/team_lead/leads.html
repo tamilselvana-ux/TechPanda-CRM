@@ -1,0 +1,71 @@
+{% extends 'base.html' %}
+{% block title %}Team Leads - TechPanda CRM{% endblock %}
+{% block content %}
+{% include 'team_lead/_style.html' %}
+<div class="tl-head">
+  <div>
+    <h1>Team Leads</h1>
+    <p>{{ page_obj.paginator.count }} lead{{ page_obj.paginator.count|pluralize }}{% if metric_label %} &middot; {{ metric_label }}{% if f.from %} ({{ f.from }}{% if f.to and f.to != f.from %} to {{ f.to }}{% endif %}){% endif %}{% endif %}</p>
+  </div>
+</div>
+
+<form method="get" class="tl-card tl-filters" data-testid="tl-leads-filters">
+  {% if f.metric %}<input type="hidden" name="metric" value="{{ f.metric }}"><input type="hidden" name="from" value="{{ f.from }}"><input type="hidden" name="to" value="{{ f.to }}">{% endif %}
+  <div><label for="tl-q">Search</label><input id="tl-q" name="q" value="{{ f.q }}" placeholder="Name, phone, email" class="form-control form-control-sm"></div>
+  <div><label for="tl-tc">Telecaller</label>
+    <select id="tl-tc" name="tc" class="form-select form-select-sm">
+      <option value="">All of my team + unassigned</option>
+      <option value="unassigned" {% if f.tc == 'unassigned' %}selected{% endif %}>Unassigned</option>
+      {% for t in telecallers %}<option value="{{ t.id }}" {% if f.tc == t.id|stringformat:'s' %}selected{% endif %}>{{ t.get_full_name|default:t.username }}</option>{% endfor %}
+    </select></div>
+  <div><label for="tl-status">Status</label>
+    <select id="tl-status" name="status" class="form-select form-select-sm">
+      <option value="">Any status</option>
+      {% for v, l in statuses %}<option value="{{ v }}" {% if f.status == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
+    </select></div>
+  <button class="btn btn-primary btn-sm" type="submit">Filter</button>
+  <a class="btn btn-secondary btn-sm" href="{% url 'team_lead_leads' %}">Clear</a>
+</form>
+
+<form method="post" action="{% url 'team_lead_reassign' %}" class="tl-card" data-testid="tl-bulk-form">{% csrf_token %}
+  <input type="hidden" name="next" value="{{ request.get_full_path }}">
+  <div class="tl-filters" style="margin-bottom:12px">
+    <div><label for="tl-target">Reassign selected to</label>
+      <select id="tl-target" name="telecaller_id" class="form-select form-select-sm" required>
+        <option value="">Choose telecaller</option>
+        {% for t in telecallers %}<option value="{{ t.id }}">{{ t.get_full_name|default:t.username }}{% if not t.is_on_duty %} (Out of Office){% endif %}</option>{% endfor %}
+      </select></div>
+    <div style="flex:1;min-width:220px"><label for="tl-reason">Reason (required)</label>
+      <input id="tl-reason" name="reason" required maxlength="255" class="form-control form-control-sm" placeholder="Why are these leads moving?"></div>
+    <button class="btn btn-primary btn-sm" type="submit" data-testid="tl-bulk-submit">Reassign selected</button>
+  </div>
+  <div class="tl-table-wrap">
+  <table class="tl-table">
+    <thead><tr><th><input type="checkbox" aria-label="Select all" onclick="document.querySelectorAll('.tl-pick').forEach(c=>c.checked=this.checked)"></th>
+      <th>Lead</th><th>Phone</th><th>Status</th><th>Telecaller</th><th>Branch</th><th>Assigned</th></tr></thead>
+    <tbody>
+    {% for ld in page_obj.object_list %}
+      <tr data-testid="tl-lead-{{ ld.pk }}">
+        <td><input type="checkbox" class="tl-pick" name="lead_ids" value="{{ ld.pk }}" aria-label="Select {{ ld.name }}"></td>
+        <td><a href="{% url 'team_lead_lead_detail' ld.pk %}">{{ ld.name|default:"(no name)" }}</a></td>
+        <td>{{ ld.phone }}</td>
+        <td>{{ ld.status }}</td>
+        <td>{% if ld.assigned_telecaller %}{{ ld.assigned_telecaller.get_full_name|default:ld.assigned_telecaller.username }}{% else %}<span class="tl-muted">Unassigned</span>{% endif %}</td>
+        <td>{{ ld.branch.name|default:"" }}</td>
+        <td>{{ ld.assigned_at|date:"d M Y H:i"|default:"" }}</td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="7" class="tl-muted">No leads match.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</form>
+{% if page_obj.paginator.num_pages > 1 %}
+<div class="tl-filters">
+  {% if page_obj.has_previous %}<a class="btn btn-secondary btn-sm" href="?{{ page_query }}&page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+  <span class="tl-muted">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+  {% if page_obj.has_next %}<a class="btn btn-secondary btn-sm" href="?{{ page_query }}&page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

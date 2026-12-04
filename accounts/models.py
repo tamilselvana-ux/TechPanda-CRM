@@ -10,6 +10,7 @@ class UserRole(models.TextChoices):
     BRANCH_ADMIN = 'BRANCH_ADMIN', 'Branch Admin'
     COUNSELOR = 'COUNSELOR', 'Counselor'
     TELECALLER = 'TELECALLER', 'Telecaller'
+    TELECALLER_LEAD = 'TELECALLER_LEAD', 'Telecaller Lead'
     RECEPTIONIST = 'RECEPTIONIST', 'Receptionist'
     ACCOUNTANT = 'ACCOUNTANT', 'Accountant'
     FINANCE_HEAD = 'FINANCE_HEAD', 'Finance Head'
@@ -78,6 +79,12 @@ class User(AbstractUser):
         default=True,
         help_text="True if staff is actively on duty and available for automated lead assignment"
     )
+    # Telecaller Lead: the telecallers this team lead manages (empty = all telecallers).
+    team_telecallers = models.ManyToManyField(
+        'self', symmetrical=False, blank=True, related_name='team_leads',
+        limit_choices_to={'role': 'TELECALLER'},
+        help_text='Telecaller Lead only: telecallers in this team (none selected = all telecallers).',
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -120,6 +127,10 @@ class User(AbstractUser):
             and not self.is_staff
             and self.role not in (UserRole.ADMIN, UserRole.SUPERADMIN)
         )
+
+    @property
+    def is_telecaller_lead_user(self):
+        return self.role == UserRole.TELECALLER_LEAD and not self.is_superuser
 
     @property
     def is_receptionist_user(self):

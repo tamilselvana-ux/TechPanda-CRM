@@ -154,8 +154,12 @@ def _call_detail(e, ce, recordings):
 # ---------------------------------------------------------------- view
 def google_call_leads(request):
     user = request.user
-    if not (user.is_admin_user or user.is_sales_head_user or getattr(user, 'is_marketing_user', False)):
-        raise PermissionDenied("Only Admin, Sales Head and Marketing can view Google Call leads.")
+    from accounts.team_lead import is_team_lead, lead_scope_q
+    team_lead = is_team_lead(user)
+    if not (user.is_admin_user or user.is_sales_head_user or getattr(user, 'is_marketing_user', False) or team_lead):
+        raise PermissionDenied("Only Admin, Sales Head, Marketing and Telecaller Leads can view Google Call leads.")
+    if team_lead and request.GET.get('export'):
+        raise PermissionDenied("Telecaller Leads cannot export lead lists.")
     from calls.google_numbers import active_numbers
     from .constants import clean_google_phone_digits
     from .models import LeadStatus
@@ -188,6 +192,8 @@ def google_call_leads(request):
         base_qs = base_qs.filter(lead__status=status_filter)
     if not include_unverified:
         base_qs = base_qs.filter(_verified_q())
+    if team_lead:   # the team's leads + unassigned ones only
+        base_qs = base_qs.filter(lead_scope_q(user, 'lead__'))
     if q:
         digits = re.sub(r'\D', '', q)
         search = Q(lead__name__icontains=q) | Q(lead__phone__icontains=q) | Q(google_call_number__icontains=q)
@@ -287,7 +293,9 @@ def google_call_leads(request):
         'page_query': params.urlencode(),
         'pill_query': base_params.urlencode(),
         'date_query': date_params.urlencode(),
-        'lead_url_name': 'admin_lead_detail' if user.is_admin_user else 'manager_lead_detail',
+        'lead_url_name': ('admin_lead_detail' if user.is_admin_user
+                          else 'team_lead_lead_detail' if team_lead else 'manager_lead_detail'),
+        'can_export': not team_lead,
         'has_filters': bool(q or status_filter or kind or gbranch or active_range or include_unverified),
         'include_unverified': include_unverified,
     })

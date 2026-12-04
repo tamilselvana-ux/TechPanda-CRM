@@ -13,6 +13,7 @@ _ROLE_DASHBOARD_URL_NAMES = {
     UserRole.BRANCH_ADMIN: 'admin_enrolled_students',
     UserRole.COUNSELOR: 'counselor_dashboard',
     UserRole.TELECALLER: 'telecaller_dashboard',
+    UserRole.TELECALLER_LEAD: 'team_lead_dashboard',
     UserRole.RECEPTIONIST: 'receptionist_dashboard',
     UserRole.ACCOUNTANT: 'accountant_dashboard',
     UserRole.FINANCE_HEAD: 'finance_dashboard',
@@ -32,6 +33,8 @@ def role_required(*allowed_roles):
             if request.user.is_superuser or request.user.role == UserRole.SUPERADMIN or request.user.role in allowed_roles:
                 return view_func(request, *args, **kwargs)
 
+            if request.user.role == UserRole.TELECALLER_LEAD:
+                raise PermissionDenied("Telecaller Leads cannot open this page.")
             messages.error(request, "Access denied: You do not have permission to access this resource.")
             if request.user.is_superuser or request.user.role in (UserRole.ADMIN, UserRole.SUPERADMIN):
                 return redirect('admin_dashboard')
@@ -48,7 +51,9 @@ def admin_required(view_func):
     return role_required(UserRole.ADMIN, UserRole.SUPERADMIN)(view_func)
 
 def lead_allocation_setup_required(view_func):
-    return role_required(UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.SALES_HEAD, UserRole.BRANCH_HEAD)(view_func)
+    # TELECALLER_LEAD: Lead Allocation Setup only (the middleware blocks every other view using this decorator)
+    return role_required(UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.SALES_HEAD, UserRole.BRANCH_HEAD,
+                         UserRole.TELECALLER_LEAD)(view_func)
 
 def sales_head_required(view_func):
     return role_required(UserRole.SALES_HEAD)(view_func)
@@ -84,6 +89,10 @@ def get_accessible_branch_ids(user):
     if user.is_admin_user:
         from branches.models import Branch
         return list(Branch.objects.values_list('id', flat=True))
+    if user.role == UserRole.TELECALLER_LEAD:
+        # Branch-scoped pages (Lead Allocation Setup) show only the Centralized branch; lead access is by team.
+        from branches.models import Branch
+        return list(Branch.objects.filter(name__icontains='Centralized').values_list('id', flat=True)[:1])
     if user.role == UserRole.SALES_HEAD:
         from branches.models import Branch
         central_branch = Branch.objects.filter(name__icontains='Centralized').first()
@@ -118,6 +127,9 @@ def can_access_lead(user, lead):
         return False
     if user.is_admin_user:
         return True
+    if user.role == UserRole.TELECALLER_LEAD:
+        from .team_lead import in_scope
+        return in_scope(user, lead)
     if user.role == UserRole.SALES_HEAD:
         if lead.assigned_sales_head_id == user.id:
             return True
@@ -152,6 +164,9 @@ def can_access_telecaller(user, telecaller_user):
         return False
     if user.is_admin_user:
         return True
+    if user.role == UserRole.TELECALLER_LEAD:
+        from .team_lead import is_team_telecaller
+        return is_team_telecaller(user, telecaller_user)
     if user.role == UserRole.SALES_HEAD:
         if not telecaller_user.branch_id:
             return True
@@ -179,6 +194,9 @@ def can_edit_lead(user, lead):
         return False
     if user.is_admin_user:
         return True
+    if user.role == UserRole.TELECALLER_LEAD:
+        from .team_lead import in_scope
+        return in_scope(user, lead)
     if user.role == UserRole.SALES_HEAD:
         if lead.assigned_sales_head_id == user.id:
             return True
@@ -206,6 +224,9 @@ def can_assign_lead(user, lead):
         return False
     if user.is_admin_user:
         return True
+    if user.role == UserRole.TELECALLER_LEAD:
+        from .team_lead import in_scope
+        return in_scope(user, lead)
     if user.role in (UserRole.SALES_HEAD, UserRole.BRANCH_HEAD, UserRole.BRANCH_ADMIN):
         if not lead.branch_id:
             return True
@@ -229,6 +250,10 @@ def can_reassign_lead(user, lead, target_user):
         return False
     if user.is_admin_user:
         return True
+    if user.role == UserRole.TELECALLER_LEAD:
+        # Only leads in the team scope, only to an active telecaller of the team.
+        from .team_lead import in_scope, is_team_telecaller
+        return in_scope(user, lead) and is_team_telecaller(user, target_user) and target_user.is_active
     if not can_assign_lead(user, lead):
         if user.is_telecaller_user and lead.assigned_telecaller_id == user.id:
             if target_user.role == UserRole.COUNSELOR:
