@@ -91,6 +91,18 @@
             {% if form.counselor.errors %}<div class="form-error" style="color: #dc2626; font-size: 0.8rem; margin-top: 4px;">{{ form.counselor.errors.0 }}</div>{% endif %}
             <div class="form-text" style="color: #64748b; font-size: 0.78rem; margin-top: 4px;">Required for telecaller supervision</div>
           </div>
+          <div class="form-group" id="group-team" data-testid="group-team" {% if form.instance.role != 'TELECALLER_LEAD' %}hidden{% endif %}>
+            <label class="form-label" for="id_team_telecallers">Team telecallers</label>
+            {{ form.team_telecallers }}
+            {% if form.team_telecallers.errors %}<div class="form-error">{{ form.team_telecallers.errors.0 }}</div>{% endif %}
+            <div class="form-text">Telecaller Lead only. Hold Ctrl to pick several. None selected = all telecallers.</div>
+          </div>
+          <script>
+          (function () {
+            var role = document.getElementById('id_role'), team = document.getElementById('group-team');
+            if (role && team) role.addEventListener('change', function () { team.hidden = role.value !== 'TELECALLER_LEAD'; });
+          })();
+          </script>
         </div>
 
         <!-- Account Status Toggle -->

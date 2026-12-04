@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views, api_google_sheets, views_enrollment, views_bulk, views_accountant, views_walkin, views_email_logs, views_360
+from . import views, api_google_sheets, views_enrollment, views_bulk, views_accountant, views_walkin, views_email_logs, views_360, views_team_lead
 
 urlpatterns = [
     # Admin Lead routes
@@ -76,6 +76,14 @@ urlpatterns = [
     path('manager/leads/create/', views.manager_lead_create, name='manager_lead_create'),
     path('manager/leads/import/', views.manager_lead_import, name='manager_lead_import'),
     path('manager/leads/<int:pk>/', views.manager_lead_detail, name='manager_lead_detail'),
+    # Telecaller Lead (team lead) pages
+    path('team-lead/', views_team_lead.team_lead_dashboard, name='team_lead_dashboard'),
+    path('team-lead/leads/', views_team_lead.team_lead_leads, name='team_lead_leads'),
+    path('team-lead/leads/<int:pk>/', views_team_lead.team_lead_lead_detail, name='team_lead_lead_detail'),
+    path('team-lead/leads/<int:pk>/action/', views_team_lead.team_lead_lead_action, name='team_lead_lead_action'),
+    path('team-lead/reassign/', views_team_lead.team_lead_reassign, name='team_lead_reassign'),
+    path('team-lead/calls/', views_team_lead.team_lead_calls, name='team_lead_calls'),
+    path('team-lead/telecallers/<int:pk>/duty/', views_team_lead.team_lead_duty_toggle, name='team_lead_duty_toggle'),
     path('manager/leads/<int:pk>/edit/', views.manager_lead_edit, name='manager_lead_edit'),
 
     # Telecaller Lead routes

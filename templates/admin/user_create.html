@@ -85,6 +85,12 @@
             {% if form.counselor.errors %}<div class="form-error">{{ form.counselor.errors.0 }}</div>{% endif %}
             <div class="form-text">Required when creating a Telecaller</div>
           </div>
+          <div class="form-group" id="group-team" data-testid="group-team">
+            <label class="form-label" for="id_team_telecallers">Team telecallers</label>
+            {{ form.team_telecallers }}
+            {% if form.team_telecallers.errors %}<div class="form-error">{{ form.team_telecallers.errors.0 }}</div>{% endif %}
+            <div class="form-text">Telecaller Lead only. Hold Ctrl to pick several. None selected = all telecallers.</div>
+          </div>
         </div>
 
         <!-- SECURE ONBOARDING INFO -->
@@ -121,11 +127,13 @@
 (function() {
   const roleSelect = document.getElementById('id_role');
   const counselorGroup = document.getElementById('group-counselor');
+  const teamGroup = document.getElementById('group-team');
   const branchLabel = document.getElementById('label-branch');
 
   function updateFields() {
     if (!roleSelect) return;
     const role = roleSelect.value;
+    if (teamGroup) teamGroup.hidden = role !== 'TELECALLER_LEAD';
     if (role === 'TELECALLER') {
       if (counselorGroup) counselorGroup.style.display = 'block';
       if (branchLabel) branchLabel.innerHTML = 'Branch Assignment';

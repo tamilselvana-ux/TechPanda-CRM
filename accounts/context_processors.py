@@ -11,6 +11,7 @@ def crm_context(request):
         'is_branch_admin': False,
         'is_counselor': False,
         'is_telecaller': False,
+        'is_telecaller_lead': False,
         'is_receptionist': False,
         'is_accountant': False,
         'is_finance_head': False,
@@ -28,6 +29,7 @@ def crm_context(request):
         context['is_branch_admin'] = request.user.is_branch_admin_user
         context['is_counselor'] = request.user.is_counselor_user
         context['is_telecaller'] = request.user.is_telecaller_user
+        context['is_telecaller_lead'] = request.user.is_telecaller_lead_user
         context['is_receptionist'] = request.user.is_receptionist_user
         context['is_accountant'] = request.user.is_accountant_user
         context['is_finance_head'] = request.user.is_finance_head_user
@@ -67,6 +69,9 @@ def crm_context(request):
         qs = FollowUp.objects.filter(status=FollowUpStatus.PENDING)
         if request.user.is_telecaller_user:
             qs = qs.filter(telecaller=request.user)
+        elif request.user.is_telecaller_lead_user:
+            from accounts.team_lead import team_telecaller_ids
+            qs = qs.filter(telecaller_id__in=team_telecaller_ids(request.user))
         elif request.user.is_sales_head_user:
             from accounts.permissions import get_accessible_branch_ids
             qs = qs.filter(
@@ -75,7 +80,8 @@ def crm_context(request):
         
         # Cached 60 s per scope: telecallers / sales heads see their own numbers, everyone else the shared ones.
         from leads.page_counters import cached, role_scope
-        per_user = request.user.is_telecaller_user or request.user.is_sales_head_user
+        per_user = (request.user.is_telecaller_user or request.user.is_sales_head_user
+                    or request.user.is_telecaller_lead_user)
         scope = ('followups', role_scope(request.user), request.user.pk if per_user else 'all', today)
         context['pending_followups_count'], context['overdue_followups_count'] = cached(
             scope, lambda: (qs.count(), qs.filter(follow_up_date__lt=today).count()))

@@ -372,6 +372,8 @@ def create_user_view(request):
                 return redirect('admin_accountants_list')
             elif user.role == UserRole.MARKETING:
                 return redirect('admin_marketing_users_list')
+            elif user.role == UserRole.TELECALLER_LEAD:
+                return redirect('admin_users_list')
             return redirect('admin_dashboard')
     else:
         initial = {}

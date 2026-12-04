@@ -1,0 +1,112 @@
+{% extends 'base.html' %}
+{% block title %}{{ lead.name|default:lead.phone }} - TechPanda CRM{% endblock %}
+{% block content %}
+{% include 'team_lead/_style.html' %}
+<div class="tl-head">
+  <div><h1>{{ lead.name|default:"(no name)" }}</h1>
+    <p>{{ lead.phone }}{% if lead.email %} &middot; {{ lead.email }}{% endif %} &middot; {{ lead.source }} &middot; {{ lead.branch.name|default:"No branch" }}</p></div>
+  <a class="btn btn-secondary btn-sm" href="{% url 'team_lead_leads' %}">Back to team leads</a>
+</div>
+{% if messages %}{% for m in messages %}<div class="tl-card" role="status">{{ m }}</div>{% endfor %}{% endif %}
+
+<div class="tl-grid">
+  <div class="tl-card">
+    <h3 style="font-size:1rem;margin:0 0 10px">Status &amp; owner</h3>
+    <p>Status: <strong data-testid="tl-status">{{ lead.status }}</strong></p>
+    <p>Telecaller: <strong>{% if lead.assigned_telecaller %}{{ lead.assigned_telecaller.get_full_name|default:lead.assigned_telecaller.username }}{% else %}Unassigned{% endif %}</strong></p>
+    <form method="post" action="{% url 'team_lead_lead_action' lead.pk %}" class="tl-filters">{% csrf_token %}
+      <input type="hidden" name="action" value="status">
+      <div><label for="st">New status</label><select id="st" name="status" class="form-select form-select-sm">
+        {% for v, l in statuses %}<option value="{{ v }}" {% if v == lead.status %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+      <div style="flex:1;min-width:160px"><label for="st-r">Remarks</label><input id="st-r" name="remarks" class="form-control form-control-sm"></div>
+      <button class="btn btn-primary btn-sm" type="submit">Update status</button>
+    </form>
+  </div>
+
+  <div class="tl-card">
+    <h3 style="font-size:1rem;margin:0 0 10px">Reassign</h3>
+    <form method="post" action="{% url 'team_lead_reassign' %}" class="tl-filters">{% csrf_token %}
+      <input type="hidden" name="lead_ids" value="{{ lead.pk }}">
+      <input type="hidden" name="next" value="{% url 'team_lead_lead_detail' lead.pk %}">
+      <div><label for="ra-t">Telecaller</label><select id="ra-t" name="telecaller_id" class="form-select form-select-sm" required>
+        <option value="">Choose</option>
+        {% for t in telecallers %}<option value="{{ t.id }}">{{ t.get_full_name|default:t.username }}{% if not t.is_on_duty %} (Out of Office){% endif %}</option>{% endfor %}</select></div>
+      <div style="flex:1;min-width:160px"><label for="ra-r">Reason (required)</label><input id="ra-r" name="reason" required maxlength="255" class="form-control form-control-sm"></div>
+      <button class="btn btn-primary btn-sm" type="submit">Reassign</button>
+    </form>
+  </div>
+</div>
+
+<div class="tl-grid">
+  <div class="tl-card">
+    <h3 style="font-size:1rem;margin:0 0 10px">Notes</h3>
+    <pre style="white-space:pre-wrap;font-family:inherit;font-size:.85rem;max-height:220px;overflow:auto">{{ lead.notes|default:"No notes yet." }}</pre>
+    <form method="post" action="{% url 'team_lead_lead_action' lead.pk %}">{% csrf_token %}
+      <input type="hidden" name="action" value="note">
+      <label for="nt" class="tl-muted">Add a note</label>
+      <textarea id="nt" name="note" rows="2" class="form-control" required></textarea>
+      <button class="btn btn-primary btn-sm" type="submit" style="margin-top:6px">Add note</button>
+    </form>
+  </div>
+
+  <div class="tl-card">
+    <h3 style="font-size:1rem;margin:0 0 10px">Follow-ups</h3>
+    <table class="tl-table">
+      {% for fu in followups %}
+      <tr><td>{{ fu.follow_up_date|date:"d M Y" }}{% if fu.follow_up_time %} {{ fu.follow_up_time|time:"H:i" }}{% endif %}</td>
+        <td>{{ fu.status }}{% if fu.status == 'Pending' and fu.follow_up_date < today %} <span class="tl-warn">overdue</span>{% endif %}</td>
+        <td>{% if fu.status == 'Pending' %}
+          <form method="post" action="{% url 'team_lead_lead_action' lead.pk %}" style="display:inline">{% csrf_token %}
+            <input type="hidden" name="followup_id" value="{{ fu.pk }}">
+            <button class="btn btn-sm btn-secondary" name="action" value="followup_done" type="submit">Done</button>
+            <button class="btn btn-sm btn-secondary" name="action" value="followup_cancel" type="submit">Cancel</button>
+          </form>{% endif %}</td></tr>
+      {% empty %}<tr><td class="tl-muted">No follow-ups.</td></tr>{% endfor %}
+    </table>
+    <form method="post" action="{% url 'team_lead_lead_action' lead.pk %}" class="tl-filters" style="margin-top:10px">{% csrf_token %}
+      <input type="hidden" name="action" value="followup_add">
+      <div><label for="fd">Date</label><input id="fd" type="date" name="follow_up_date" required class="form-control form-control-sm"></div>
+      <div><label for="ft">Time</label><input id="ft" type="time" name="follow_up_time" class="form-control form-control-sm"></div>
+      <div style="flex:1;min-width:140px"><label for="fn">Notes</label><input id="fn" name="notes" class="form-control form-control-sm"></div>
+      <button class="btn btn-primary btn-sm" type="submit">Schedule</button>
+    </form>
+  </div>
+</div>
+
+<div class="tl-card tl-table-wrap">
+  <h3 style="font-size:1rem;margin:0 0 10px">Calls</h3>
+  <table class="tl-table">
+    <thead><tr><th>Time</th><th>By</th><th>Status</th><th class="num">Talk time (s)</th><th>Notes</th></tr></thead>
+    {% for c in calls %}<tr><td>{{ c.call_started_at|date:"d M Y H:i" }}</td><td>{{ c.caller.get_full_name|default:c.caller.username }}</td><td>{{ c.call_status }}</td><td class="num">{{ c.duration }}</td><td>{{ c.notes|truncatechars:80 }}</td></tr>
+    {% empty %}<tr><td colspan="5" class="tl-muted">No calls yet.</td></tr>{% endfor %}
+  </table>
+</div>
+
+<div class="tl-card" id="recordings">
+  <h3 style="font-size:1rem;margin:0 0 10px">Recordings</h3>
+  {% for r in recordings %}
+    <div style="margin-bottom:8px"><span class="tl-muted">{{ r.recording_date|default:r.created_at|date:"d M Y H:i" }}</span><br>
+      <audio controls preload="none" src="{% url 'drive_stream_recording' r.pk %}" style="max-width:100%"></audio></div>
+  {% empty %}<p class="tl-muted">No recordings.</p>{% endfor %}
+</div>
+
+<div class="tl-grid">
+  <div class="tl-card tl-table-wrap">
+    <h3 style="font-size:1rem;margin:0 0 10px">Assignment history</h3>
+    <table class="tl-table">
+      {% for h in history %}<tr><td>{{ h.created_at|date:"d M Y H:i" }}</td>
+        <td>{{ h.from_user.get_full_name|default:h.from_user.username|default:"-" }} &rarr; {{ h.to_user.get_full_name|default:h.to_user.username|default:"-" }}</td>
+        <td>{{ h.reason }}</td><td class="tl-muted">{{ h.assigned_by.get_full_name|default:h.assigned_by.username|default:"" }}</td></tr>
+      {% empty %}<tr><td class="tl-muted">No history.</td></tr>{% endfor %}
+    </table>
+  </div>
+  <div class="tl-card tl-table-wrap">
+    <h3 style="font-size:1rem;margin:0 0 10px">Status history</h3>
+    <table class="tl-table">
+      {% for h in status_history %}<tr><td>{{ h.created_at|date:"d M Y H:i" }}</td><td>{{ h.old_status|default:"-" }} &rarr; {{ h.new_status }}</td>
+        <td class="tl-muted">{{ h.changed_by.get_full_name|default:h.changed_by.username|default:"" }}</td></tr>
+      {% empty %}<tr><td class="tl-muted">No status changes.</td></tr>{% endfor %}
+    </table>
+  </div>
+</div>
+{% endblock %}

@@ -240,6 +240,31 @@
  </div>
  </div>
 
+ {% elif is_telecaller_lead %}
+ <!-- TELECALLER LEAD NAVIGATION -->
+ <div class="nav-section-title" data-testid="tl-sidebar">Team Lead Portal</div>
+ <a href="{% url 'team_lead_dashboard' %}" class="nav-item {% if request.resolver_match.url_name == 'team_lead_dashboard' %}active{% endif %}">
+ <span class="nav-text">Team Dashboard</span>
+ </a>
+ <a href="{% url 'team_lead_leads' %}" class="nav-item {% if request.resolver_match.url_name in 'team_lead_leads team_lead_lead_detail' %}active{% endif %}">
+ <span class="nav-text">Team Leads</span>
+ </a>
+ <a href="{% url 'team_lead_calls' %}" class="nav-item {% if request.resolver_match.url_name == 'team_lead_calls' %}active{% endif %}">
+ <span class="nav-text">Call Logs</span>
+ </a>
+ <a href="{% url 'call_recordings_list' %}" class="nav-item {% if request.resolver_match.url_name == 'call_recordings_list' %}active{% endif %}">
+ <span class="nav-text">Call Recordings</span>
+ </a>
+ <a href="{% url 'google_call_leads' %}" class="nav-item {% if request.resolver_match.url_name == 'google_call_leads' %}active{% endif %}">
+ <span class="nav-text">Google Call Leads</span>
+ </a>
+ <a href="{% url 'missed_calls_list' %}" class="nav-item {% if request.resolver_match.url_name == 'missed_calls_list' %}active{% endif %}">
+ <span class="nav-text">Missed Calls{% missed_callbacks_count as missed_cb %}{% if missed_cb %} <span class="badge" style="background:#dc2626;color:#fff;font-size:.68rem;padding:1px 7px;border-radius:999px">{{ missed_cb }}</span>{% endif %}</span>
+ </a>
+ <a href="{% url 'admin_lead_setup' %}" class="nav-item {% if request.resolver_match.url_name == 'admin_lead_setup' %}active{% endif %}">
+ <span class="nav-text">Lead Allocation Setup</span>
+ </a>
+
  {% elif is_manager %}
  <!-- MANAGER NAVIGATION -->
  <div class="nav-section-title">Sales Head Portal</div>

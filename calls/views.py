@@ -665,6 +665,8 @@ def missed_calls_list(request):
 def _lead_detail_url_name(user):
     if user.is_admin_user:
         return 'admin_lead_detail'
+    if getattr(user, 'is_telecaller_lead_user', False):
+        return 'team_lead_lead_detail'
     if user.is_sales_head_user:
         return 'manager_lead_detail'
     if user.is_branch_head_user:

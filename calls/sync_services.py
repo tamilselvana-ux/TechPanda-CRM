@@ -527,6 +527,9 @@ def leads_with_pending_callback(user):
         return qs.none()
     if user.is_admin_user:
         return qs
+    if user.role == UserRole.TELECALLER_LEAD:
+        from accounts.team_lead import lead_scope_q
+        return qs.filter(lead_scope_q(user))
     if user.role == UserRole.SALES_HEAD:
         return qs.filter(branch_id__in=get_accessible_branch_ids(user))
     if user.role == UserRole.COUNSELOR:
