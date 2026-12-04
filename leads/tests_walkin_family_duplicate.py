@@ -18,6 +18,7 @@ Sandhiya, no lead was created and the kiosk showed a token on Sandhiya's lead.
 
 import datetime
 from io import StringIO
+from unittest import mock
 
 from django.core.management import call_command
 from django.test import TestCase
@@ -278,3 +279,48 @@ class ReceptionDeskOrderTests(Base):
         resp = self.client.get(reverse('receptionist_dashboard'), {'period': 'today', 'branch': self.branch.pk})
         names = [lead.name for lead in resp.context['page_obj'].object_list]
         self.assertEqual(names[:3], ['Latest', 'Returning', 'Early'])
+
+
+class RecoverOtherRecordsTests(Base):
+    """recover_family_duplicates --records: the 'other' group, one New lead per phone, normal allocation."""
+
+    def other_record(self, kept, name, phone):
+        return DuplicateLeadRecord.objects.create(
+            original_lead=kept, name=name, phone=phone, normalized_phone=phone, branch=self.branch,
+            email='shared@example.com', action_taken='FAMILY_MEMBER_POTENTIAL_DUPLICATE', source='Website',
+            data_payload={'city': 'Chennai'})
+
+    def run_cmd(self, *args):
+        out = StringIO()
+        call_command('recover_family_duplicates', *args, stdout=out)
+        return out.getvalue()
+
+    def test_dry_run_then_apply_creates_new_assigned_leads(self):
+        kept = Lead.objects.create(name='Parent account', phone='9840800001', email='shared@example.com',
+                                   branch=self.branch)
+        r1 = self.other_record(kept, 'Nila', '9840800002')
+        r2 = self.other_record(kept, 'Nila S', '9840800002')          # same phone: one lead
+        text = self.run_cmd('--records', f'{r1.pk},{r2.pk}')
+        self.assertIn('would create a New lead from record', text)
+        self.assertFalse(Lead.objects.filter(normalized_phone='9840800002').exists())
+        with mock.patch('leads.assignment.assign_new_lead', return_value=True) as engine:
+            text = self.run_cmd('--records', f'{r1.pk},{r2.pk}', '--apply')
+        lead = Lead.objects.get(normalized_phone='9840800002')
+        self.assertEqual(Lead.objects.filter(normalized_phone='9840800002').count(), 1)
+        self.assertEqual((lead.name, lead.status, lead.custom_fields.get('city')), ('Nila S', 'New', 'Chennai'))
+        self.assertNotEqual(lead.pk, kept.pk)
+        self.assertTrue(engine.called)
+
+    def test_refusals(self):
+        kept = Lead.objects.create(name='Kept', phone='9840800011', branch=self.branch)
+        live = Lead.objects.create(name='Live', phone='9840800012')
+        r_live = self.other_record(kept, 'Has lead', '9840800012')
+        r_cut = self.other_record(kept, 'Cut', '9193609690')
+        r_same = DuplicateLeadRecord.objects.create(original_lead=kept, name='Twin', phone='9840800011',
+                                                    action_taken='FAMILY_MEMBER_POTENTIAL_DUPLICATE')
+        text = self.run_cmd('--records', f'{r_live.pk},{r_cut.pk},{r_same.pk},999999', '--apply')
+        self.assertIn(f"REFUSED - live lead #{live.pk}", text)
+        self.assertIn("looks like a cut phone", text)
+        self.assertIn(f"record {r_same.pk}: REFUSED - in the 'same_own_phone' group", text)
+        self.assertIn("record 999999: REFUSED - not a FAMILY_MEMBER_POTENTIAL_DUPLICATE record", text)
+        self.assertFalse(Lead.objects.filter(normalized_phone='9193609690').exists())
