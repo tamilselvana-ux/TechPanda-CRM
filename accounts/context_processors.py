@@ -59,6 +59,7 @@ def crm_context(request):
                 'branch_admins': role_counts.get(UserRole.BRANCH_ADMIN, 0),
                 'counselors': role_counts.get(UserRole.COUNSELOR, 0),
                 'telecallers': role_counts.get(UserRole.TELECALLER, 0),
+                'telecaller_leads': role_counts.get(UserRole.TELECALLER_LEAD, 0),
                 'receptionists': role_counts.get(UserRole.RECEPTIONIST, 0),
                 'accountants': role_counts.get(UserRole.ACCOUNTANT, 0),
                 'marketing': role_counts.get(UserRole.MARKETING, 0),

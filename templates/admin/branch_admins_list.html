@@ -34,6 +34,9 @@
   <a href="{% url 'admin_telecallers_list' %}" style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 0.85rem; font-weight: 600; text-decoration: none; background: #f3f4f6; color: #374151;">
     Telecallers <span class="badge" style="background: #dcfce7; color: #15803d; padding: 2px 7px; border-radius: 9999px; font-size: 0.72rem;">{{ staff_counts.telecallers }}</span>
   </a>
+  <a href="{% url 'admin_users_list' %}?role=TELECALLER_LEAD" data-testid="tab-telecaller-leads" style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 0.85rem; font-weight: 600; text-decoration: none; background: #f3f4f6; color: #374151;">
+    Telecaller Leads <span class="badge" style="background: #d1fae5; color: #047857; padding: 2px 7px; border-radius: 9999px; font-size: 0.72rem;">{{ staff_counts.telecaller_leads }}</span>
+  </a>
   <a href="{% url 'admin_counselors_list' %}" style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 0.85rem; font-weight: 600; text-decoration: none; background: #f3f4f6; color: #374151;">
     Counselors <span class="badge" style="background: #fce7f3; color: #be185d; padding: 2px 7px; border-radius: 9999px; font-size: 0.72rem;">{{ staff_counts.counselors }}</span>
   </a>

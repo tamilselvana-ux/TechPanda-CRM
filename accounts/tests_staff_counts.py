@@ -201,3 +201,30 @@ class StaffCountsAndFiltersTestCase(TestCase):
         self.assertContains(response, ">#<")
         self.assertContains(response, "All Staff")
 
+    def test_telecaller_lead_role_in_sidebar_and_directory(self):
+        User.objects.create_user(username="tl1", email="tl1@test.com", password="pass",
+                                 role=UserRole.TELECALLER_LEAD, is_active=True)
+        User.objects.create_user(username="tl2", email="tl2@test.com", password="pass",
+                                 role=UserRole.TELECALLER_LEAD, is_active=False)
+        response = self.client.get(reverse('admin_users_list'))
+        sc = response.context['staff_counts']
+        self.assertEqual(sc['telecaller_leads'], 2)
+        self.assertIn(('TELECALLER_LEAD', 'Telecaller Lead'), [tuple(r) for r in response.context['roles']])
+        self.assertContains(response, 'data-testid="nav-telecaller-leads"')
+        self.assertContains(response, 'data-testid="tab-telecaller-leads"')
+        # the sidebar count matches the directory filtered to the role
+        filtered = self.client.get(reverse('admin_users_list') + '?role=TELECALLER_LEAD')
+        self.assertEqual(filtered.context['total_count'], sc['telecaller_leads'])
+        self.assertEqual((filtered.context['active_count'], filtered.context['inactive_count']), (1, 1))
+        # every role's sidebar count matches its directory filter, and the total matches too
+        for key, role in (('telecallers', 'TELECALLER'), ('counselors', 'COUNSELOR'), ('sales_heads', 'SALES_HEAD'),
+                          ('branch_heads', 'BRANCH_HEAD'), ('branch_admins', 'BRANCH_ADMIN'),
+                          ('receptionists', 'RECEPTIONIST'), ('accountants', 'ACCOUNTANT'),
+                          ('marketing', 'MARKETING'), ('telecaller_leads', 'TELECALLER_LEAD')):
+            r = self.client.get(reverse('admin_users_list') + f'?role={role}')
+            self.assertEqual(r.context['total_count'], sc[key], key)
+        self.assertEqual(response.context['total_count'], sc['total'])
+        # the tab sits right after Telecallers on the role list pages
+        html = self.client.get(reverse('admin_telecallers_list')).content.decode()
+        self.assertLess(html.index('{0}'.format(reverse('admin_telecallers_list') + '"')), html.index('tab-telecaller-leads'))
+        self.assertLess(html.index('tab-telecaller-leads'), html.index(reverse('admin_counselors_list') + '"', html.index('tab-telecaller-leads')))

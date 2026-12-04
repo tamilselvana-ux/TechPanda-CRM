@@ -30,6 +30,9 @@
   <a href="{% url 'admin_telecallers_list' %}" style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 0.85rem; font-weight: 600; text-decoration: none; background: #f3f4f6; color: #374151;">
     Telecallers <span class="badge" style="background: #dcfce7; color: #15803d; padding: 2px 7px; border-radius: 9999px; font-size: 0.72rem;">{{ staff_counts.telecallers }}</span>
   </a>
+  <a href="{% url 'admin_users_list' %}?role=TELECALLER_LEAD" data-testid="tab-telecaller-leads" style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 0.85rem; text-decoration: none; {% if role_filter|upper == 'TELECALLER_LEAD' %}font-weight: 700; background: #d1fae5; color: #047857; border-bottom: 2px solid #047857;{% else %}font-weight: 600; background: #f3f4f6; color: #374151;{% endif %}">
+    Telecaller Leads <span class="badge" style="background: #d1fae5; color: #047857; padding: 2px 7px; border-radius: 9999px; font-size: 0.72rem;">{{ staff_counts.telecaller_leads }}</span>
+  </a>
   <a href="{% url 'admin_counselors_list' %}" style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 0.85rem; font-weight: 600; text-decoration: none; background: #f3f4f6; color: #374151;">
     Counselors <span class="badge" style="background: #fce7f3; color: #be185d; padding: 2px 7px; border-radius: 9999px; font-size: 0.72rem;">{{ staff_counts.counselors }}</span>
   </a>
@@ -170,6 +173,7 @@
               {% elif u.role == 'BRANCH_ADMIN' or u.role == 'Branch_Admin' %}background: #ede9fe; color: #6d28d9;
               {% elif u.role == 'COUNSELOR' or u.role == 'Counselor' %}background: #dbeafe; color: #1d4ed8;
               {% elif u.role == 'TELECALLER' or u.role == 'Telecaller' %}background: #dcfce7; color: #15803d;
+              {% elif u.role == 'TELECALLER_LEAD' %}background: #d1fae5; color: #047857;
               {% elif u.role == 'RECEPTIONIST' or u.role == 'Receptionist' %}background: #fce7f3; color: #be185d;
               {% elif u.role == 'ACCOUNTANT' or u.role == 'Accountant' %}background: #ccfbf1; color: #0f766e;
               {% else %}background: #f3f4f6; color: #4b5563;{% endif %}

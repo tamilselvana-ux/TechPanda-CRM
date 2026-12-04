@@ -900,6 +900,7 @@ def admin_users_list(request):
         (UserRole.BRANCH_ADMIN, 'Branch Admin'),
         (UserRole.COUNSELOR, 'Counselor'),
         (UserRole.TELECALLER, 'Telecaller'),
+        (UserRole.TELECALLER_LEAD, 'Telecaller Lead'),
         (UserRole.RECEPTIONIST, 'Receptionist'),
         (UserRole.ACCOUNTANT, 'Accountant'),
         (UserRole.MARKETING, 'Marketing'),
