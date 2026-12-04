@@ -45,10 +45,14 @@ class GoogleCallPageBase(TestCase):
         return Lead.objects.create(name=name, phone=f'98401{self.n:05d}', source='Google Call', branch=branch, **kw)
 
     def call(self, lead, when=None, number='', branch=None, new=False, pid=None):
+        # Calls as Call Sync v1.3+ sends them (receiving_number = the Google number): the page lists only these
+        # verified calls by default (feat/lead-routing-rules).
         self.n += 1
+        digits = ''.join(ch for ch in number if ch.isdigit())[-10:]
         return LeadEnquiry.objects.create(lead=lead, source=EnquirySource.GOOGLE_CALL, occurred_at=when or self.now,
                                           google_call_number=number, branch=branch, is_new_lead=new,
-                                          provider_event_id=pid or f'gcp-{self.n}')
+                                          provider_event_id=pid or f'gcp-{self.n}',
+                                          payload={'receiving_number': digits})
 
     def get(self, **params):
         self.client.force_login(self.admin)
@@ -184,7 +188,8 @@ class KpiPillsGroupingTests(GoogleCallPageBase):
         self.assertEqual(resp['Content-Type'], 'text/csv; charset=utf-8')
         rows = list(csv.reader(io.StringIO(resp.content.decode('utf-8-sig'))))
         self.assertEqual(rows[0], ['Call time', 'Caller', 'Phone', 'Branch', 'Google number', 'Call type', 'Duration',
-                                   'Answered by', 'Recording', 'New/Repeat', 'Owner', 'Owner role', 'Lead status'])
+                                   'Answered by', 'Recording', 'New/Repeat', 'Attempts', 'Verified', 'Owner',
+                                   'Owner role', 'Lead status'])
         self.assertEqual(len(rows) - 1, 3)                                          # one row per call
         self.assertTrue(all(r[4] in ('+91 98846 78282', '+91 89258 75467') for r in rows[1:]))
         self.assertNotIn('Lead ID', rows[0])
