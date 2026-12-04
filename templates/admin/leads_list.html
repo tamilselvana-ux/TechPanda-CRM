@@ -940,6 +940,15 @@
  </select>
  </div>
 
+ <!-- Date + source match: any enquiry of the lead (enquiry log) or only its first enquiry -->
+ <div class="condition-card" data-testid="enquiry-match" style="margin-top: 8px;">
+ <label for="enquiryMatch" style="display: block; font-size: 0.78rem; font-weight: 600; color: #334155; margin-bottom: 4px;">Match (date + source)</label>
+ <select name="match" id="enquiryMatch" class="form-select form-select-sm" onchange="fetchLiveFilteredCount()" style="font-size: 0.82rem; background: #ffffff;">
+ <option value="any" {% if enquiry_match != 'first' %}selected{% endif %}>Any enquiry</option>
+ <option value="first" {% if enquiry_match == 'first' %}selected{% endif %}>First enquiry only</option>
+ </select>
+ </div>
+
  </div>
 
  <!-- Panel Footer Actions -->
@@ -1136,6 +1145,8 @@
  Created On {% if sort_by == 'created_at' %}▴{% elif sort_by == '-created_at' or not sort_by %}▾{% endif %}
  </a>
  </th>
+ <th style="min-width: 150px;" title="Latest enquiry that matches the date + source filters">Matched enquiry</th>
+ <th style="min-width: 80px; text-align: center;">Times enquired</th>
  <th style="width: 120px; text-align: right;">Actions</th>
  </tr>
  </thead>
@@ -1248,6 +1259,12 @@
  </span>
  </td>
 
+ <!-- Matched enquiry (latest enquiry matching the date + source filters) and times enquired -->
+ <td data-testid="matched-enquiry-{{ ld.pk }}">
+ {% with e=ld.enquiry_info %}{% if e.at %}<span style="font-size: 0.82rem; font-weight: 600;">{{ e.label|default:"-" }}</span><br><span style="font-size: 0.76rem; color: #64748b; white-space: nowrap;">{{ e.at|date:"d M Y, h:i A" }}</span>{% else %}<span style="color: #94a3b8;">-</span>{% endif %}{% endwith %}
+ </td>
+ <td style="text-align: center;" data-testid="times-enquired-{{ ld.pk }}">{{ ld.enquiry_info.times|default:0 }}</td>
+
  <!-- 7. Actions (Quick actions: Call, WhatsApp, Edit, Delete) -->
  <td style="text-align: right; white-space: nowrap;">
  <div style="display: inline-flex; gap: 4px; align-items: center;">
@@ -1269,7 +1286,7 @@
  </tr>
  {% empty %}
  <tr>
- <td colspan="8">
+ <td colspan="10">
  <div class="empty-state">
  <div class="empty-state-icon">
  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle></svg>
