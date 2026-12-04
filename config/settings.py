@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -355,6 +356,11 @@ GOOGLE_API_KEY = os.getenv('GOOGLE_API_KEY', '').strip()
 # Re-enquiry window (days since the lead's LAST enquiry): inside it an enquiry is a repeat only (no status / owner
 # change); after it the lead becomes New again with a fresh assigned_at (leads.intake, leads.routing).
 REENQUIRY_DAYS = int(os.getenv('REENQUIRY_DAYS', '30'))
+
+# WhatsApp webhook: store the delivery and answer Meta at once, process it in a background worker
+# (chat.webhook_inbox; the scheduler retries). The test suite processes inline (deterministic).
+WHATSAPP_WEBHOOK_ASYNC = (os.getenv('WHATSAPP_WEBHOOK_ASYNC', 'true').lower() in ('1', 'true', 'yes')
+                          and 'test' not in sys.argv[1:2])
 
 # GST & Tax Configuration
 DEFAULT_GST_RATE = os.getenv('DEFAULT_GST_RATE', '18.00')

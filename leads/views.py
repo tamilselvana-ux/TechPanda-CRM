@@ -8890,6 +8890,59 @@ def api_bulk_assign_preview(request):
 
 
 
+def _desk_page_facts(leads):
+    """
+    Everything the reception desk needs per displayed lead, in one query per kind (was ~8 queries per lead):
+    sheet-row counts, assignment / status history counts, follow-up / call presence, and whether ANOTHER lead
+    has the same phone (own or alternate, last 10 digits) or email.
+    """
+    from django.db.models import Count
+    from django.db.models.functions import Lower
+    from calls.models import CallHistory
+    from followups.models import FollowUp
+    from .duplicates import normalize_email, normalize_phone, phone_match_variants
+    from .models import GoogleSheetRowMapping, LeadAssignmentHistory, LeadStatusHistory
+    ids = [l.id for l in leads]
+    facts = {'sheet_count': {}, 'assign_count': {}, 'status_count': {}, 'has_followup': set(), 'has_call': set(),
+             'other_match': set()}
+    if not ids:
+        return facts
+
+    def per_lead(model):
+        return dict(model.objects.filter(lead_id__in=ids).order_by().values('lead_id')
+                    .annotate(n=Count('id')).values_list('lead_id', 'n'))
+    facts['sheet_count'] = per_lead(GoogleSheetRowMapping)
+    facts['assign_count'] = per_lead(LeadAssignmentHistory)
+    facts['status_count'] = per_lead(LeadStatusHistory)
+    facts['has_followup'] = set(FollowUp.objects.filter(lead_id__in=ids).values_list('lead_id', flat=True))
+    facts['has_call'] = set(CallHistory.objects.filter(lead_id__in=ids).values_list('lead_id', flat=True))
+
+    def ten(value):
+        norm = normalize_phone(value) if value else ''
+        return norm[-10:] if norm and len(norm) >= 10 and not norm.startswith('NoPhone-') else ''
+
+    tails = {l.id: ten(l.phone) for l in leads}
+    emails = {l.id: normalize_email(l.email) for l in leads}
+    wanted = {t for t in tails.values() if t}
+    if wanted:
+        variants = sorted({v for t in wanted for v in phone_match_variants(t)})
+        owners = {}
+        for pk, phone, norm, alt in Lead.objects.filter(
+                Q(normalized_phone__in=wanted) | Q(phone__in=variants) | Q(alternate_phone__in=variants)
+        ).values_list('id', 'phone', 'normalized_phone', 'alternate_phone'):
+            for t in {ten(norm or phone), ten(alt)} & wanted:
+                owners.setdefault(t, set()).add(pk)
+        facts['other_match'] |= {lid for lid, t in tails.items() if t and owners.get(t, set()) - {lid}}
+    wanted_e = {e for e in emails.values() if e}
+    if wanted_e:
+        by_email = {}
+        for pk, em in (Lead.objects.annotate(_le=Lower('email')).filter(_le__in=wanted_e)
+                       .values_list('id', '_le')):
+            by_email.setdefault(em, set()).add(pk)
+        facts['other_match'] |= {lid for lid, e in emails.items() if e and by_email.get(e, set()) - {lid}}
+    return facts
+
+
 @login_required
 
 def receptionist_dashboard(request):
@@ -8956,29 +9009,28 @@ def receptionist_dashboard(request):
 
     # Base walkin queryset for this branch: manual walk-ins and Admin-configured Google Sheets leads
 
-    walkin_qs = Lead.objects.filter(
-
+    # id IN (subquery) instead of .distinct(): the KPI counts and the paginator then run a plain COUNT(*)
+    # (a DISTINCT over every lead column made each count scan and sort the whole table).
+    walkin_ids = Lead.objects.filter(
         Q(source__iexact='Walk-in') |
-
         Q(channel__name__iexact='Walk-in') |
-
         Q(source__iexact='Google Sheets') |
-
         Q(channel__name__iexact='Google Sheets') |
-
         Q(sheet_mappings__isnull=False) |
-
         Q(is_offline=True)
-
-    ).distinct().select_related('branch', 'assigned_counselor', 'channel', 'product').order_by(
+    ).values('id')
+    desk_order = (
         # Walk-in time first (latest visit on top); leads that never visited by when they came in.
         F('center_visit_date').desc(nulls_last=True), '-created_at', '-id')
+    walkin_qs = Lead.objects.filter(id__in=walkin_ids).select_related(
+        'branch', 'assigned_counselor', 'channel', 'product').order_by(*desk_order)
 
 
 
     if branch:
 
-        walkin_qs = walkin_qs.filter(Q(branch=branch) | Q(secondary_branches=branch)).distinct()
+        walkin_qs = walkin_qs.filter(
+            id__in=Lead.objects.filter(Q(branch=branch) | Q(secondary_branches=branch)).values('id'))
 
     elif not user.is_admin_user:
 
@@ -9132,6 +9184,10 @@ def receptionist_dashboard(request):
 
 
 
+    # filters above may join (duplicate records, sheet rows, search): one row per lead without DISTINCT
+    table_qs = Lead.objects.filter(id__in=table_qs.values('id')).select_related(
+        'branch', 'assigned_counselor', 'channel', 'product').order_by(*desk_order)
+
     paginator = Paginator(table_qs, 20)
 
     page_obj = paginator.get_page(request.GET.get('page'))
@@ -9158,6 +9214,8 @@ def receptionist_dashboard(request):
 
 
 
+    page_facts = _desk_page_facts(displayed_leads)
+
     for lead in displayed_leads:
 
         dups = duplicate_records_map.get(lead.id, [])
@@ -9178,7 +9236,7 @@ def receptionist_dashboard(request):
 
             (lead.channel and lead.channel.name.lower() == 'google sheets') or
 
-            lead.sheet_mappings.exists()
+            lead.id in page_facts['sheet_count']
 
         )
 
@@ -9196,7 +9254,7 @@ def receptionist_dashboard(request):
 
             lead.is_ambiguous = True
 
-        elif dups or lead.sheet_mappings.count() > 1:
+        elif dups or page_facts['sheet_count'].get(lead.id, 0) > 1:
 
             lead.lead_type = 'Existing Lead'
 
@@ -9208,38 +9266,13 @@ def receptionist_dashboard(request):
 
         else:
 
-            clean_p = normalize_phone(lead.phone)
-
-            clean_e = normalize_email(lead.email)
-
-            has_other_match = False
-
-            if clean_p and len(clean_p) >= 10:
-
-                p_tail = clean_p[-10:]
-
-                has_other_match = Lead.objects.filter(
-
-                    Q(phone__endswith=p_tail) | Q(alternate_phone__endswith=p_tail)
-
-                ).exclude(id=lead.id).exists()
-
-            if not has_other_match and clean_e:
-
-                has_other_match = Lead.objects.filter(email__iexact=clean_e).exclude(id=lead.id).exists()
-
-
+            has_other_match = lead.id in page_facts['other_match']
 
             has_history = (
-
-                lead.assignment_history.count() > 1 or
-
-                lead.followups.exists() or
-
-                lead.calls.exists() or
-
-                lead.status_history.count() > 1
-
+                page_facts['assign_count'].get(lead.id, 0) > 1 or
+                lead.id in page_facts['has_followup'] or
+                lead.id in page_facts['has_call'] or
+                page_facts['status_count'].get(lead.id, 0) > 1
             )
 
 

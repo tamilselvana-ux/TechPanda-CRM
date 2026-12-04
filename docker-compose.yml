@@ -17,8 +17,9 @@ services:
     env_file: .env
     depends_on:
       - crm
-    # Every 10 minutes: TeleCRM sync, then retry assignment of Pending leads from the last 3 days.
-    command: ["sh", "-c", "while true; do python manage.py telecrm_sync; python manage.py retry_recent_assignments; sleep 600; done"]
+    # Every 10 minutes: TeleCRM sync, retry assignment of Pending leads from the last 3 days, and retry
+    # WhatsApp webhook deliveries the web worker could not process.
+    command: ["sh", "-c", "while true; do python manage.py telecrm_sync; python manage.py retry_recent_assignments; python manage.py process_whatsapp_webhooks; sleep 600; done"]
     volumes:
       - /srv/media/crm:/app/media:z
       - /srv/private/crm:/app/private_media:z
