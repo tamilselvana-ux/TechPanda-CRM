@@ -20,7 +20,7 @@ Groups (by the record's phone, compared with the kept lead):
 import re
 from collections import defaultdict
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -30,6 +30,7 @@ from leads.models import DuplicateLeadRecord, Lead, LeadCategory, LeadStatus
 from products.models import Product
 
 FAMILY = 'FAMILY_MEMBER_POTENTIAL_DUPLICATE'
+CUT_PHONE_RE = re.compile(r'^91[6-9]\d{7}$')
 
 
 def _record_phone(rec) -> str:
@@ -82,9 +83,15 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--apply', action='store_true', help="Create the leads and move the numbers (default: dry run).")
+        parser.add_argument('--records', default='',
+                            help="Comma list of DuplicateLeadRecord ids from the 'other' group: create one New lead per "
+                                 "distinct phone (normal allocation). Refuses cut phones and phones with a live lead.")
 
     def handle(self, *args, **opts):
         apply = opts['apply']
+        if opts.get('records'):
+            ids = [int(x) for x in str(opts['records']).split(',') if x.strip().isdigit()]
+            return self._recover_other_records(ids, apply)
         records = list(DuplicateLeadRecord.objects.filter(action_taken=FAMILY).order_by('id'))
         groups = defaultdict(list)
         for rec in records:
@@ -134,6 +141,79 @@ class Command(BaseCommand):
         w(f"\n{'Created' if apply else 'Would create'} {created if apply else sum(1 for p in by_phone if not Lead.objects.filter(own_phone_q(p)).exists())} lead(s).")
         if not apply:
             w("Dry run: nothing changed. Run with --apply to create the leads.")
+
+    # ------------------------------------------------------------------ --records (the "other" group)
+    def _recover_other_records(self, ids, apply):
+        """
+        One New lead per distinct phone of the given 'other'-group records (latest record's data), allocated by
+        the normal engine (assign_new_lead). Refused: records not in the 'other' group, a cut '91'+8-digit phone,
+        a phone a live lead already owns, a record without a usable phone.
+        """
+        w = self.stdout.write
+        w(f"{'APPLY' if apply else 'DRY RUN'}: --records {', '.join(map(str, ids)) or '(none)'}")
+        found = {r.pk: r for r in DuplicateLeadRecord.objects.filter(pk__in=ids, action_taken=FAMILY)}
+        by_phone = defaultdict(list)
+        for rid in ids:
+            rec = found.get(rid)
+            if rec is None:
+                w(f"  record {rid}: REFUSED - not a {FAMILY} record")
+                continue
+            group = classify(rec)
+            if group != 'other':
+                w(f"  record {rid}: REFUSED - in the '{group}' group, not 'other'")
+                continue
+            phone = _record_phone(rec)
+            if not re.fullmatch(r'[6-9]\d{9}', phone or ''):
+                w(f"  record {rid}: REFUSED - no usable 10-digit mobile ({rec.phone!r})")
+                continue
+            if CUT_PHONE_RE.match(phone):
+                w(f"  record {rid}: REFUSED - {phone} looks like a cut phone ('91' + 8 digits)")
+                continue
+            by_phone[phone].append(rec)
+
+        created = 0
+        for phone, recs in sorted(by_phone.items()):
+            latest = max(recs, key=lambda r: (_submitted_at(r) or timezone.now().replace(year=2000), r.id))
+            ids_txt = ', '.join(str(r.id) for r in recs)
+            live = Lead.objects.filter(own_phone_q(phone)).order_by('id').first()
+            if live:
+                w(f"  {phone} {latest.name!r}: REFUSED - live lead #{live.pk} {live.name!r} has this phone (records {ids_txt})")
+                continue
+            w(f"  {phone} {latest.name!r}: {'CREATE' if apply else 'would create'} a New lead from record {latest.id} "
+              f"(records {ids_txt}), branch {latest.branch.name if latest.branch_id else '-'}")
+            if apply:
+                lead = self._create_from_other_record(phone, latest, recs)
+                created += 1
+                owner = lead.assigned_telecaller or lead.assigned_counselor
+                w(f"    -> lead #{lead.pk}, owner {owner.username if owner else 'pending assignment'}")
+        w(f"\n{'Created' if apply else 'Would create'} {created if apply else len([p for p in by_phone if not Lead.objects.filter(own_phone_q(p)).exists()])} lead(s)."
+          + ('' if apply else " Dry run: nothing changed. Run with --apply to create them."))
+
+    @transaction.atomic
+    def _create_from_other_record(self, phone, latest, recs):
+        from leads.assignment import assign_new_lead
+        payload = dict(latest.data_payload) if isinstance(latest.data_payload, dict) else {}
+        when = _submitted_at(latest) or timezone.now()
+        source = latest.source or 'Walk-in QR Form'
+        # No email to intake: these records were wrongly matched to another person (often by a shared email).
+        res = CentralizedLeadIntakeService.ingest(
+            phone=phone, source=source, name=latest.name, branch=latest.branch,
+            product=_product_from_payload(payload),
+            note=f"Recovered from family-duplicate record(s) {', '.join(str(r.id) for r in recs)} ('other' group).",
+            data_payload=payload, incoming_timestamp=when, provider_event_id=f"family-recovery-other-{latest.id}",
+        )
+        lead = res.lead
+        if not res.created:
+            raise CommandError(f"Intake matched existing lead #{lead.pk} for {phone}; nothing created.")
+        cf = dict(lead.custom_fields or {})
+        cf.update(payload)
+        Lead.all_objects.filter(pk=lead.pk).update(status=LeadStatus.NEW, email=latest.email or lead.email,
+                                                   custom_fields=cf)
+        lead.refresh_from_db()
+        if not (lead.assigned_telecaller_id or lead.assigned_counselor_id):
+            assign_new_lead(lead, branch=lead.branch, source=source)
+            lead.refresh_from_db()
+        return lead
 
     @transaction.atomic
     def _recover(self, phone, latest, recs, kept):

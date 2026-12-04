@@ -6,10 +6,12 @@ cut upstream before the CRM read it) while the real person already has a lead wi
 
 find_cut_copies() pairs each cut lead with the leads whose OWN phone is a full number starting with the cut
 lead's last 8 digits (the phone_health_report "strong" logic, own phones only: a number that is only someone's
-alternate phone is listed for a human, never merged into). merge_cut_copy() moves the copy's history to the full
+alternate phone is listed for a human, never merged into). A cut phone only proves 8 digits, so the names must
+match too (names_match); different / missing names go to the human list. merge_cut_copy() moves the copy's history to the full
 lead and soft-deletes the copy. The full lead keeps its owner and status.
 """
 
+import difflib
 import re
 
 from django.db import transaction
@@ -19,12 +21,35 @@ from .models import DuplicateLeadRecord, GoogleSheetRowMapping, Lead, LeadAssign
 from .models_enquiry import LeadEnquiry, enquiry_source_for
 
 CUT_RE = re.compile(r'^91[6-9]\d{7}$')
+# Tags people / connectors add to names: "Ravi /web", "Ravi // meta", "Ravi / glead", "Mr Ravi", "Lead 98400..."
+NAME_TAGS = {'web', 'meta', 'glead', 'mr', 'mrs', 'ms'}
+_LEAD_DIGITS_RE = re.compile(r'\blead\s*\(?\+?\d[\d\s)]*', re.IGNORECASE)
 MARKER = 'merged_cut_phone_copy'
 
 
 def _ten(value) -> str:
     digits = re.sub(r'\D', '', str(value or ''))
     return digits if len(digits) == 10 else ''
+
+
+def name_tokens(name) -> list[str]:
+    """'Prathap Suresh // META' -> ['prathap', 'suresh']; 'Lead 9840...' / emojis / symbols -> dropped."""
+    text = _LEAD_DIGITS_RE.sub(' ', str(name or '').lower())
+    return [t for t in re.findall(r'[a-z]+', text) if t not in NAME_TAGS]
+
+
+def names_match(a, b) -> bool:
+    """
+    A cut phone only proves the first 8 digits, so the names must agree too: a token (3+ letters) of one name
+    is the start of a token of the other, or the cleaned names are >= 60% similar. Unnamed -> no match.
+    """
+    ta, tb = name_tokens(a), name_tokens(b)
+    if not ta or not tb:
+        return False
+    for x, ys in ((ta, tb), (tb, ta)):
+        if any(len(t) >= 3 and any(y.startswith(t) for y in ys) for t in x):
+            return True
+    return difflib.SequenceMatcher(None, ' '.join(ta), ' '.join(tb)).ratio() >= 0.6
 
 
 def find_cut_copies():
@@ -50,10 +75,13 @@ def find_cut_copies():
         owners = sorted({lid for num, lid in own.get(p[2:], set()) if lid != pk and num != p})
         if len(owners) == 1:
             cut = Lead.objects.get(pk=pk)
+            full = Lead.objects.get(pk=owners[0])
             if hasattr(cut, 'enrollment'):
                 review.append((cut, 'the copy has an enrollment', owners))
+            elif not names_match(cut.name, full.name):
+                review.append((cut, f"names differ: {cut.name!r} vs {full.name!r}", owners))
             else:
-                pairs.append((cut, Lead.objects.get(pk=owners[0])))
+                pairs.append((cut, full))
         elif len(owners) > 1:
             review.append((Lead.objects.get(pk=pk), f'full number on {len(owners)} leads', owners))
         else:
@@ -74,7 +102,7 @@ def what_moves(cut) -> dict:
         'call events': CallEvent.objects.filter(lead=cut).count(),
         'remote dials': RemoteOutgoingCall.objects.filter(lead=cut).count(),
         'follow-ups': FollowUp.objects.filter(lead=cut).count(),
-        'assignment history': LeadAssignmentHistory.objects.filter(lead=cut).count(),
+        'assignment history': LeadAssignmentHistory.objects.filter(lead=cut, to_user__isnull=False).count(),
         'activities': Activity.objects.filter(object_type='Lead', object_id=cut.pk).count(),
         'sheet rows': GoogleSheetRowMapping.objects.filter(lead=cut).count(),
         'duplicate records': DuplicateLeadRecord.objects.filter(original_lead=cut).count(),
@@ -130,7 +158,8 @@ def merge_cut_copy(cut, full, by=None) -> dict:
     CallEvent.objects.filter(lead=cut).update(lead=full)
     RemoteOutgoingCall.objects.filter(lead=cut).update(lead=full)
     FollowUp.objects.filter(lead=cut).update(lead=full)
-    LeadAssignmentHistory.objects.filter(lead=cut).update(lead=full)
+    # only real assignments; pending / unassigned retry rows (no assignee) stay with the copy
+    LeadAssignmentHistory.objects.filter(lead=cut, to_user__isnull=False).update(lead=full)
     Activity.objects.filter(object_type='Lead', object_id=cut.pk).update(object_id=full.pk)
     GoogleSheetRowMapping.objects.filter(lead=cut).update(lead=full)
     DuplicateLeadRecord.objects.filter(original_lead=cut).update(original_lead=full)

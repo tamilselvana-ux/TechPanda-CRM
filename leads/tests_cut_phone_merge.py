@@ -97,3 +97,42 @@ class CutPhoneMergeTests(TestCase):
         enq = LeadEnquiry.objects.get(lead=full)
         self.assertEqual(enq.provider_event_id, f'cut_phone_merge:{self.cut.pk}')
         self.assertIn('0 cut copy/copies to merge', self.run_cmd('--apply'))     # copy is gone now
+
+
+class CutPhoneNameSafetyTests(TestCase):
+    """A cut phone only proves 8 digits: names must match too; pending assignment rows stay with the copy."""
+
+    def run_cmd(self, *args):
+        out = StringIO()
+        call_command('merge_cut_phone_copies', *args, stdout=out)
+        return out.getvalue()
+
+    def test_different_or_missing_names_go_to_human_list(self):
+        Lead.objects.create(name='Ramya', phone='9840010203')
+        mansoor = Lead.objects.create(name='Mansoor', phone='9198400102')
+        Lead.objects.create(name='Kavitha', phone='9841110203')
+        unnamed = Lead.objects.create(name='Lead 9198411102', phone='9198411102')
+        text = self.run_cmd('--apply')
+        self.assertIn("names differ: 'Mansoor' vs 'Ramya'", text)
+        self.assertIn("names differ: 'Lead 9198411102' vs 'Kavitha'", text)
+        self.assertFalse(Lead.all_objects.get(pk=mansoor.pk).is_deleted)
+        self.assertFalse(Lead.all_objects.get(pk=unnamed.pk).is_deleted)
+
+    def test_tagged_names_still_match(self):
+        full = Lead.objects.create(name='Malick Basha', phone='9840020304')
+        cut = Lead.objects.create(name='Malickbasha /web', phone='9198400203')
+        self.run_cmd('--apply')
+        self.assertTrue(Lead.all_objects.get(pk=cut.pk).is_deleted)
+        self.assertIn(f'merged cut-phone copy #{cut.pk}', Lead.objects.get(pk=full.pk).notes)
+
+    def test_pending_assignment_rows_stay_with_the_copy(self):
+        tc = User.objects.create_user(username='cp_tc2', password='x', role=UserRole.TELECALLER)
+        full = Lead.objects.create(name='Sangeetha R', phone='9840030405')
+        cut = Lead.objects.create(name='Sangeetha / glead', phone='9198400304')
+        real = LeadAssignmentHistory.objects.create(lead=cut, to_user=tc, reason='assigned')
+        pending = LeadAssignmentHistory.objects.create(lead=cut, to_user=None, reason='retry: pending assignment')
+        self.run_cmd('--apply')
+        real.refresh_from_db()
+        pending.refresh_from_db()
+        self.assertEqual(real.lead_id, full.pk)
+        self.assertEqual(pending.lead_id, cut.pk)
