@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, time
 from django.utils import timezone
 from accounts.models import User, UserRole
 from accounts.permissions import admin_required, sales_head_required, get_accessible_branch_ids
-from branches.models import Branch
+from branches.models import Branch, SalesHeadBranchAccess
 from leads.models import Lead, LeadStatus
 from calls.models import CallHistory
 from followups.models import FollowUp, FollowUpStatus
@@ -46,18 +46,16 @@ def admin_managers_list(request):
 
     selected_branch = get_admin_selected_branch(request)
     if selected_branch:
-        managers_qs = managers_qs.filter(branch_access__branch=selected_branch)
+        managers_qs = managers_qs.filter(id__in=SalesHeadBranchAccess.objects.filter(
+            branch=selected_branch).values('sales_head_id'))
     elif branch_filter:
-        managers_qs = managers_qs.filter(branch_access__branch_id=branch_filter)
+        managers_qs = managers_qs.filter(id__in=SalesHeadBranchAccess.objects.filter(
+            branch_id=branch_filter).values('sales_head_id'))
 
-    managers_qs = managers_qs.annotate(
-        telecaller_count=Count(
-            'branch_access__branch__users',
-            filter=Q(branch_access__branch__users__role=UserRole.TELECALLER),
-            distinct=True
-        ),
-        lead_count=Count('manager_leads', filter=Q(manager_leads__is_deleted=False), distinct=True)
-    ).order_by('-date_joined').distinct()
+    # Branch filter as id IN (subquery): one row per sales head without DISTINCT. The telecaller / lead counts
+    # this page computed (a join of branch users x leads with COUNT(DISTINCT), on every count query) are never
+    # shown by its template, so they are gone.
+    managers_qs = managers_qs.order_by('-date_joined')
 
     total_count = managers_qs.count()
     active_count = managers_qs.filter(is_active=True).count()
@@ -300,6 +298,41 @@ def admin_manager_delete(request, pk):
 # MANAGER (SALES HEAD) PORTAL (SCOPED TO LOGGED-IN SALES HEAD)
 # ==========================================
 
+PERF_CACHE_SECONDS = 300
+
+
+def _telecaller_perf_counts(telecaller_ids):
+    """
+    Per-telecaller all-time counts for the sales head dashboard performance table: one GROUP BY query per table
+    instead of one query joining leads x calls x follow-ups. Same numbers as the old Count(distinct) annotations
+    (live leads; every call; every follow-up). Cached 5 minutes per telecaller set.
+    """
+    import hashlib
+    from django.core.cache import cache
+    ids = sorted(set(telecaller_ids))
+    if not ids:
+        return {'leads': {}, 'calls': {}, 'followups': {}, 'completed_calls': {}}
+    key = 'manager_dashboard:perf:v1:' + hashlib.sha1(','.join(map(str, ids)).encode()).hexdigest()
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+
+    def per_tc(qs):
+        return dict(qs.filter(telecaller_id__in=ids).order_by().values('telecaller_id')
+                    .annotate(n=Count('id')).values_list('telecaller_id', 'n'))
+
+    calls = CallHistory._base_manager.all()
+    counts = {
+        'leads': dict(Lead.objects.filter(assigned_telecaller_id__in=ids).order_by().values('assigned_telecaller_id')
+                      .annotate(n=Count('id')).values_list('assigned_telecaller_id', 'n')),
+        'calls': per_tc(calls),
+        'completed_calls': per_tc(calls.filter(call_status='Completed')),
+        'followups': per_tc(FollowUp._base_manager.all()),
+    }
+    cache.set(key, counts, PERF_CACHE_SECONDS)
+    return counts
+
+
 @sales_head_required
 def manager_dashboard(request):
     manager = request.user
@@ -330,91 +363,85 @@ def manager_dashboard(request):
     telecallers = User.objects.filter(role=UserRole.TELECALLER, branch_id__in=branch_ids)
     telecaller_ids = list(telecallers.values_list('id', flat=True))
 
-    # Real database metrics scoped to Sales Head and selected branch
-    if selected_branch_id:
-        leads_base = Lead.objects.filter(branch_id=selected_branch_id).filter(
-            Q(assigned_sales_head=manager) | Q(assigned_telecaller_id__in=telecaller_ids) | Q(branch_id__in=all_branch_ids)
-        ).distinct()
-    else:
-        leads_base = Lead.objects.filter(
-            Q(branch_id__in=all_branch_ids) | Q(assigned_sales_head=manager) | Q(assigned_telecaller_id__in=telecaller_ids)
-        ).distinct()
-
-    if start_dt and end_dt:
-        leads_base = leads_base.filter(created_at__range=(start_dt, end_dt))
-
-    my_leads_count = leads_base.count()
+    # Cards, cached 5 min per sales head + branch + period. Each OR of the old queries ("in my branches OR mine OR
+    # my telecallers'") is split into parts that cannot overlap, each answered from its own index, and the counts
+    # added (same numbers; an OR across columns made MySQL scan the table: ~2 s per card at ~95k leads).
     my_telecallers_count = telecallers.count()
-
+    tc_ids = telecaller_ids or [-1]
     if selected_branch_id:
-        calls_base = CallHistory.objects.filter(
-            Q(lead__branch_id=selected_branch_id) | Q(telecaller_id__in=telecaller_ids)
-        ).filter(
-            Q(manager=manager) | Q(telecaller_id__in=telecaller_ids)
-        ).distinct()
+        # the branch is one of the sales head's own, so "in my branches OR ..." is just "in this branch"
+        lead_parts = [Lead.objects.filter(branch_id=selected_branch_id)]
+        mine_q = Q(manager=manager, lead__branch_id=selected_branch_id)
     else:
-        calls_base = CallHistory.objects.filter(
-            Q(manager=manager) | Q(telecaller_id__in=telecaller_ids)
-        ).distinct()
+        mine_branches = Q(branch_id__in=all_branch_ids)
+        lead_parts = [Lead.objects.filter(mine_branches),
+                      Lead.objects.filter(~mine_branches, assigned_sales_head=manager),
+                      Lead.objects.filter(~mine_branches, ~Q(assigned_sales_head=manager),
+                                          assigned_telecaller_id__in=tc_ids)]
+        mine_q = Q(manager=manager)
 
-    if start_dt and end_dt:
-        calls_base = calls_base.filter(call_started_at__range=(start_dt, end_dt))
+    def split(model):
+        """(my telecallers' rows, rows of mine that are not my telecallers') - the old OR, without overlap."""
+        mgr = model.objects.filter(mine_q).exclude(telecaller_id__in=tc_ids)
+        return model.objects.filter(telecaller_id__in=tc_ids), mgr
 
-    today_start = timezone.make_aware(datetime.combine(today, time.min))
-    today_end = timezone.make_aware(datetime.combine(today, time.max))
-    todays_calls_count = calls_base.filter(call_started_at__range=(today_start, today_end)).count() if not (start_dt and end_dt) else calls_base.count()
-    completed_calls_count = calls_base.filter(call_status='Completed').count()
+    def compute_cards():
+        parts = [qs.filter(created_at__range=(start_dt, end_dt)) for qs in lead_parts] if start_dt and end_dt else lead_parts
+        status = {}
+        for qs in parts:
+            for st, n in qs.order_by().values_list('status').annotate(n=Count('id')):
+                status[st] = status.get(st, 0) + n
+        call_parts = split(CallHistory)
+        if start_dt and end_dt:
+            call_parts = [qs.filter(call_started_at__range=(start_dt, end_dt)) for qs in call_parts]
+            todays = sum(qs.count() for qs in call_parts)
+        else:
+            day0 = timezone.make_aware(datetime.combine(today, time.min))
+            day1 = timezone.make_aware(datetime.combine(today, time.max))
+            todays = sum(qs.filter(call_started_at__range=(day0, day1)).count() for qs in call_parts)
+        fu_parts = split(FollowUp)
+        if start_dt and end_dt:
+            fu_parts = [qs.filter(follow_up_date__range=(start_dt.date(), end_dt.date())) for qs in fu_parts]
+        return {
+            'status_dict': status,
+            'todays_calls': todays,
+            'completed_calls': sum(qs.filter(call_status='Completed').count() for qs in call_parts),
+            'pending': sum(qs.filter(status=FollowUpStatus.PENDING).count() for qs in fu_parts),
+            'overdue': sum(qs.filter(status=FollowUpStatus.PENDING, follow_up_date__lt=today).count() for qs in fu_parts),
+        }
 
-    if selected_branch_id:
-        followups_base = FollowUp.objects.filter(
-            Q(lead__branch_id=selected_branch_id) | Q(telecaller_id__in=telecaller_ids)
-        ).filter(
-            Q(manager=manager) | Q(telecaller_id__in=telecaller_ids)
-        ).distinct()
-    else:
-        followups_base = FollowUp.objects.filter(
-            Q(manager=manager) | Q(telecaller_id__in=telecaller_ids)
-        ).distinct()
+    from django.core.cache import cache
+    cards_key = (f"manager_dashboard:cards:v1:{manager.pk}:{selected_branch_id or ''}:{today.isoformat()}:"
+                 f"{start_dt.isoformat() if start_dt else ''}:{end_dt.isoformat() if end_dt else ''}")
+    cards = cache.get(cards_key)
+    if cards is None:
+        cards = compute_cards()
+        cache.set(cards_key, cards, PERF_CACHE_SECONDS)
+    status_dict = cards['status_dict']
+    my_leads_count = sum(status_dict.values())
+    todays_calls_count, completed_calls_count = cards['todays_calls'], cards['completed_calls']
+    pending_followups_count, overdue_followups_count = cards['pending'], cards['overdue']
 
-    if start_dt and end_dt:
-        followups_base = followups_base.filter(follow_up_date__range=(start_dt.date(), end_dt.date()))
+    # Telecaller performance table: one GROUP BY per table, cached 5 min (was one query joining
+    # leads x calls x follow-ups per telecaller with COUNT(DISTINCT): > 9 min at ~95k leads).
+    counts = _telecaller_perf_counts(telecaller_ids)
+    telecaller_perf = list(telecallers)
+    for t in telecaller_perf:
+        t.lead_count = counts['leads'].get(t.id, 0)
+        t.call_count = counts['calls'].get(t.id, 0)
+        t.followup_count = counts['followups'].get(t.id, 0)
+        t.completed_calls = counts['completed_calls'].get(t.id, 0)
 
-    pending_followups_count = followups_base.filter(status=FollowUpStatus.PENDING).count()
-    overdue_followups_count = followups_base.filter(
-        status=FollowUpStatus.PENDING,
-        follow_up_date__lt=today
-    ).count()
-
-    # Telecaller performance table
-    telecaller_perf = telecallers.annotate(
-        lead_count=Count('telecaller_leads', filter=Q(telecaller_leads__is_deleted=False), distinct=True),
-        call_count=Count('telecaller_calls', distinct=True),
-        followup_count=Count('telecaller_followups', distinct=True),
-        completed_calls=Count('telecaller_calls', filter=Q(telecaller_calls__call_status='Completed'), distinct=True)
-    )
-
-    # Lead status distribution for chart
-    status_counts = leads_base.values('status').annotate(total=Count('id'))
-    status_dict = {item['status']: item['total'] for item in status_counts}
-
-    if selected_branch_id:
-        recent_calls = CallHistory.objects.filter(
-            Q(lead__branch_id=selected_branch_id) | Q(telecaller_id__in=telecaller_ids)
-        ).filter(
-            Q(manager=manager) | Q(telecaller_id__in=telecaller_ids)
-        ).select_related('lead', 'caller', 'telecaller')[:8]
-
-        recent_activities = Activity.objects.filter(
-            Q(user=manager) | Q(user_id__in=telecaller_ids)
-        ).select_related('user')[:8]
-    else:
-        recent_calls = CallHistory.objects.filter(
-            Q(manager=manager) | Q(telecaller_id__in=telecaller_ids)
-        ).select_related('lead', 'caller', 'telecaller')[:8]
-
-        recent_activities = Activity.objects.filter(
-            Q(user=manager) | Q(user_id__in=telecaller_ids)
-        ).select_related('user')[:8]
+    # Recent calls in two steps: the newest 8 ids of each part straight from the index (telecaller +
+    # created_at), then those rows with lead / caller. Sorting full joined rows read ~50k calls (1-6 s).
+    newest = sorted((row for qs in split(CallHistory)
+                     for row in qs.order_by('-created_at', '-id').values_list('created_at', 'id')[:8]),
+                    reverse=True)[:8]
+    rows = CallHistory.objects.select_related('lead', 'caller', 'telecaller').in_bulk([i for _, i in newest])
+    recent_calls = [rows[i] for _, i in newest if i in rows]
+    recent_activities = Activity.objects.filter(
+        Q(user=manager) | Q(user_id__in=telecaller_ids)
+    ).select_related('user')[:8]
 
     return render(request, 'manager_dashboard/dashboard.html', {
         'period': period,

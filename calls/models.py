@@ -98,6 +98,12 @@ class CallHistory(models.Model):
             models.Index(fields=['lead', 'call_started_at'], name='call_lead_start_idx'),
             # Team lead dashboard: calls / connected / talk time per caller from the index alone
             models.Index(fields=['caller', 'call_started_at', 'duration'], name='call_caller_start_dur_idx'),
+            # Sales head / branch head dashboards: a team's calls today, completed calls, newest calls
+            models.Index(fields=['telecaller', 'call_started_at'], name='call_tc_start_idx'),
+            models.Index(fields=['telecaller', 'call_status'], name='call_tc_status_idx'),
+            models.Index(fields=['telecaller', 'created_at'], name='call_tc_created_idx'),
+            # Branch head RNR card: "lead has an RNR call" answered from the index alone
+            models.Index(fields=['lead', 'call_outcome', 'call_status'], name='call_lead_outcome_idx'),
         ]
 
     def __str__(self):
