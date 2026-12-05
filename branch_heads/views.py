@@ -588,10 +588,22 @@ def _counselor_list_queryset(branch_id, search_query, status_filter):
         qs = qs.filter(is_active=True)
     elif status_filter == 'inactive':
         qs = qs.filter(is_active=False)
-    return qs.annotate(
-        telecaller_count=Count('assigned_telecallers', distinct=True),
-        lead_count=Count('counselor_leads', filter=Q(counselor_leads__is_deleted=False), distinct=True),
-    ).order_by('-date_joined')
+    # telecaller / lead counts: attach_counselor_counts() on the displayed page only
+    return qs.order_by('-date_joined')
+
+
+def attach_counselor_counts(page_obj):
+    """Telecallers assigned to each counselor and the counselor's live leads; one GROUP BY each (was a join of
+    telecallers x leads with COUNT(DISTINCT))."""
+    counselors = list(page_obj.object_list)
+    ids = [c.id for c in counselors]
+    tcs = grouped(User.objects.filter(counselor_id__in=ids), 'counselor_id')
+    leads = grouped(Lead.objects.filter(assigned_counselor_id__in=ids), 'assigned_counselor_id')
+    for c in counselors:
+        c.telecaller_count = tcs.get(c.id, {}).get('n', 0)
+        c.lead_count = leads.get(c.id, {}).get('n', 0)
+    page_obj.object_list = counselors
+    return page_obj
 
 
 @branch_head_required
@@ -601,7 +613,7 @@ def branch_head_counselors_list(request):
 
     counselors_qs = _counselor_list_queryset(request.user.branch_id, search_query, status_filter)
     paginator = Paginator(counselors_qs, 12)
-    page_obj = paginator.get_page(request.GET.get('page'))
+    page_obj = attach_counselor_counts(paginator.get_page(request.GET.get('page')))
 
     return render(request, 'branch_head/counselors_list.html', {
         'page_obj': page_obj,

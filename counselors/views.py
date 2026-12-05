@@ -281,17 +281,16 @@ def admin_counselors_list(request):
     if branch_filter:
         counselors_qs = counselors_qs.filter(branch_id=branch_filter)
 
-    counselors_qs = counselors_qs.annotate(
-        telecaller_count=Count('assigned_telecallers', distinct=True),
-        lead_count=Count('counselor_leads', filter=Q(counselor_leads__is_deleted=False), distinct=True),
-    ).order_by('-date_joined')
+    # telecaller / lead counts on the displayed page only (was a joined COUNT(DISTINCT) on every count query)
+    counselors_qs = counselors_qs.order_by('-date_joined')
 
     total_count = counselors_qs.count()
     active_count = counselors_qs.filter(is_active=True).count()
     inactive_count = counselors_qs.filter(is_active=False).count()
 
     paginator = Paginator(counselors_qs, 12)
-    page_obj = paginator.get_page(request.GET.get('page'))
+    from branch_heads.views import attach_counselor_counts
+    page_obj = attach_counselor_counts(paginator.get_page(request.GET.get('page')))
 
     return render(request, 'admin/counselors_list.html', {
         'page_obj': page_obj,

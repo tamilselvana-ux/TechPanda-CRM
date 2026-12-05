@@ -153,3 +153,14 @@ class StaffListTests(PerfCountsBase):
             self.assertEqual(new, {k: old[k] for k in new}, url)
             self.assertEqual(set(new), {self.bh.id, self.bh2.id})
         self.assertContains(r, '<span class="badge badge-manager">3</span>', html=False)
+
+    def test_counselor_lists(self):
+        old = {u.id: (u.telecaller_count, u.lead_count) for u in User.objects.filter(role=UserRole.COUNSELOR).annotate(
+            telecaller_count=Count('assigned_telecallers', distinct=True),
+            lead_count=Count('counselor_leads', filter=Q(counselor_leads__is_deleted=False), distinct=True))}
+        self.assertEqual(old[self.couns[0].id], (2, 6))
+        for user, url in ((self.bh, 'branch_head_counselors_list'), (self.admin, 'admin_counselors_list')):
+            r = self.assert_no_joined_distinct(reverse(url), user)
+            new = {c.id: (c.telecaller_count, c.lead_count) for c in r.context['page_obj']}
+            self.assertEqual(new, old, url)
+            self.assertEqual(r.context['page_obj'].paginator.count, 3)
