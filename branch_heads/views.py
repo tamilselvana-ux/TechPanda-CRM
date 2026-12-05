@@ -3,7 +3,7 @@ from django.contrib import messages
 from django.contrib.auth.forms import SetPasswordForm
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.db.models import Count, Q, OuterRef, Subquery, IntegerField
+from django.db.models import Count, Exists, Q, OuterRef, Subquery, IntegerField
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from datetime import datetime, timedelta, time
@@ -19,6 +19,7 @@ from calls.models import CallHistory
 from followups.models import FollowUp, FollowUpStatus
 from activities.models import Activity
 from activities.utils import log_activity
+from accounts.perf_counts import CACHE_SECONDS, attach, cached, grouped
 from accounts.services import send_user_welcome_email
 from .forms import (
     BranchHeadCreateForm, BranchHeadEditForm,
@@ -384,6 +385,85 @@ def sales_head_branch_head_change_password(request, pk):
 # BRANCH HEAD: OWN PORTAL (SCOPED TO OWN BRANCH)
 # ==========================================
 
+RNR_CALL_Q = Q(call_outcome__in=['RNR', 'No Answer', 'Busy']) | Q(call_status__in=['No Answer', 'Busy', 'Missed', 'Failed'])
+COUNSELOR_PERF_FIELDS = ('lead_count', 'attended_count', 'visits_count', 'joined_count', 'rnr_count')
+TELECALLER_PERF_FIELDS = ('lead_count', 'call_count', 'followup_count', 'attended_count', 'rnr_count')
+
+
+def _has_call(q=None):
+    """EXISTS (a call on this lead [matching q]) - for lead querysets / aggregate filters."""
+    calls = CallHistory._base_manager.filter(lead_id=OuterRef('pk'))
+    return Exists(calls.filter(q) if q is not None else calls)
+
+
+def _lead_perf(field, ids):
+    """Live leads per user in `field`: total, attended (a call or past New), visits, joined, RNR."""
+    return grouped(Lead.objects.filter(**{f'{field}__in': ids}), field,
+                   lead_count=Count('id'),
+                   attended_count=Count('id', filter=_has_call() | ~Q(status=LeadStatus.NEW)),
+                   visits_count=Count('id', filter=Q(status__in=[LeadStatus.VISIT_SCHEDULED, LeadStatus.VISITED])),
+                   joined_count=Count('id', filter=Q(status__in=[LeadStatus.JOINED, LeadStatus.ENROLLED])),
+                   rnr_count=Count('id', filter=_has_call(RNR_CALL_Q)))
+
+
+def _pivot(rows: dict) -> dict:
+    """{user: {name: n}} -> {name: {user: n}}"""
+    out = {}
+    for uid, values in rows.items():
+        for name, n in values.items():
+            out.setdefault(name, {})[uid] = n
+    return out
+
+
+def _counselor_perf_counts(ids):
+    return _pivot(_lead_perf('assigned_counselor_id', ids))
+
+
+def _telecaller_perf_counts(ids):
+    counts = _pivot(_lead_perf('assigned_telecaller_id', ids))
+    calls = CallHistory._base_manager.filter(telecaller_id__in=ids)
+    counts.update(_pivot(grouped(calls, 'telecaller_id', call_count=Count('id'),
+                                 rnr_count=Count('id', filter=RNR_CALL_Q))))
+    counts.update(_pivot(grouped(FollowUp._base_manager.filter(telecaller_id__in=ids), 'telecaller_id',
+                                 followup_count=Count('id'))))
+    return counts
+
+
+def _by_lead_count(users):
+    return sorted(users, key=lambda u: -u.lead_count)
+
+
+def _branch_cards(branch_id, start_dt, end_dt):
+    """Branch head dashboard KPI cards + status chart for one branch and period, cached 5 minutes."""
+    from django.core.cache import cache
+    key = f"bh_dash:cards:v1:{branch_id}:{start_dt.isoformat() if start_dt else ''}:{end_dt.isoformat() if end_dt else ''}"
+    cards = cache.get(key)
+    if cards is not None:
+        return cards
+    leads_qs = Lead.objects.filter(branch_id=branch_id)
+    if start_dt and end_dt:
+        leads_qs = leads_qs.filter(created_at__range=(start_dt, end_dt))
+    status_dict = dict(leads_qs.order_by().values_list('status').annotate(n=Count('id')))
+    total = sum(status_dict.values())
+    new = status_dict.get(LeadStatus.NEW, 0)
+    followups = FollowUp.objects.filter(
+        Q(lead__branch_id=branch_id) | Q(telecaller__branch_id=branch_id) | Q(assigned_user__branch_id=branch_id),
+        status=FollowUpStatus.PENDING)
+    if start_dt and end_dt:
+        followups = followups.filter(follow_up_date__range=(start_dt.date(), end_dt.date()))
+    cards = {
+        'status_dict': status_dict,
+        'total': total,
+        'attended': (total - new) + leads_qs.filter(status=LeadStatus.NEW).filter(_has_call()).count(),
+        'visits': sum(status_dict.get(st, 0) for st in (LeadStatus.VISIT_SCHEDULED, LeadStatus.VISITED)),
+        'joined': sum(status_dict.get(st, 0) for st in (LeadStatus.JOINED, LeadStatus.ENROLLED)),
+        'rnr': leads_qs.filter(_has_call(RNR_CALL_Q)).count(),
+        'pending_followups': followups.count(),           # to-one joins only: no duplicate rows
+    }
+    cache.set(key, cards, CACHE_SECONDS)
+    return cards
+
+
 @branch_head_required
 def branch_head_dashboard(request):
     branch_head = request.user
@@ -403,48 +483,23 @@ def branch_head_dashboard(request):
     if start_dt and end_dt:
         leads_qs = leads_qs.filter(created_at__range=(start_dt, end_dt))
 
-    rnr_lead_q = Q(calls__call_outcome__in=['RNR', 'No Answer', 'Busy']) | Q(calls__call_status__in=['No Answer', 'Busy', 'Missed', 'Failed'])
+    # KPI cards, cached 5 min per branch + period (like the performance tables). One status GROUP BY gives the
+    # total, visits, joined and the pipeline chart. Attended = every lead past New + the New leads that have a
+    # call (only New leads are checked for calls; was an EXISTS per branch lead). RNR = leads with an RNR call,
+    # checked from the calls (lead, outcome, status) index alone.
+    cards = _branch_cards(branch_id, start_dt, end_dt)
+    status_dict = cards['status_dict']
+    branch_leads_count, attended_leads_count, visits_count, joined_count, rnr_leads_count, pending_followups_count = (
+        cards[k] for k in ('total', 'attended', 'visits', 'joined', 'rnr', 'pending_followups'))
 
-    # KPI counts
-    branch_leads_count = leads_qs.count()
-    attended_leads_count = leads_qs.filter(Q(calls__isnull=False) | ~Q(status=LeadStatus.NEW)).distinct().count()
-    visits_count = leads_qs.filter(status__in=[LeadStatus.VISIT_SCHEDULED, LeadStatus.VISITED]).count()
-    joined_count = leads_qs.filter(status__in=[LeadStatus.JOINED, LeadStatus.ENROLLED]).count()
-    rnr_leads_count = leads_qs.filter(rnr_lead_q).distinct().count()
-
-    followups_base = FollowUp.objects.filter(
-        Q(lead__branch_id=branch_id) | Q(telecaller__branch_id=branch_id) | Q(assigned_user__branch_id=branch_id),
-        status=FollowUpStatus.PENDING
-    )
-    if start_dt and end_dt:
-        followups_base = followups_base.filter(follow_up_date__range=(start_dt.date(), end_dt.date()))
-    pending_followups_count = followups_base.distinct().count()
-
-    # Counselor Performance Breakdown
-    counselor_rnr_q = Q(counselor_leads__calls__call_outcome__in=['RNR', 'No Answer', 'Busy']) | Q(counselor_leads__calls__call_status__in=['No Answer', 'Busy', 'Missed', 'Failed'])
+    # Counselor / Telecaller Performance: one GROUP BY per table, cached 5 min (was one query per table joining
+    # leads x calls x follow-ups with COUNT(DISTINCT)). Same numbers as before.
     counselors = User.objects.filter(role=UserRole.COUNSELOR, branch_id=branch_id)
-    counselor_perf = counselors.annotate(
-        lead_count=Count('counselor_leads', filter=Q(counselor_leads__is_deleted=False), distinct=True),
-        attended_count=Count('counselor_leads', filter=(Q(counselor_leads__calls__isnull=False) | ~Q(counselor_leads__status=LeadStatus.NEW)) & Q(counselor_leads__is_deleted=False), distinct=True),
-        visits_count=Count('counselor_leads', filter=(Q(counselor_leads__status__in=[LeadStatus.VISIT_SCHEDULED, LeadStatus.VISITED])) & Q(counselor_leads__is_deleted=False), distinct=True),
-        joined_count=Count('counselor_leads', filter=(Q(counselor_leads__status__in=[LeadStatus.JOINED, LeadStatus.ENROLLED])) & Q(counselor_leads__is_deleted=False), distinct=True),
-        rnr_count=Count('counselor_leads', filter=(counselor_rnr_q) & Q(counselor_leads__is_deleted=False), distinct=True),
-    ).order_by('-lead_count')
-
-    # Telecaller Performance Breakdown
-    tc_rnr_q = Q(telecaller_calls__call_outcome__in=['RNR', 'No Answer', 'Busy']) | Q(telecaller_calls__call_status__in=['No Answer', 'Busy', 'Missed', 'Failed'])
     telecallers = User.objects.filter(role=UserRole.TELECALLER, branch_id=branch_id).select_related('counselor')
-    telecaller_perf = telecallers.annotate(
-        lead_count=Count('telecaller_leads', filter=Q(telecaller_leads__is_deleted=False), distinct=True),
-        call_count=Count('telecaller_calls', distinct=True),
-        followup_count=Count('telecaller_followups', distinct=True),
-        attended_count=Count('telecaller_leads', filter=(Q(telecaller_leads__calls__isnull=False) | ~Q(telecaller_leads__status=LeadStatus.NEW)) & Q(telecaller_leads__is_deleted=False), distinct=True),
-        rnr_count=Count('telecaller_calls', filter=tc_rnr_q, distinct=True),
-    ).order_by('-lead_count')
-
-    # Pipeline status distribution
-    status_counts = leads_qs.values('status').annotate(total=Count('id'))
-    status_dict = {item['status']: item['total'] for item in status_counts}
+    counselor_perf = _by_lead_count(attach(counselors, cached('bh_dash:coun:v1', counselors.values_list('id', flat=True),
+                                                             _counselor_perf_counts), COUNSELOR_PERF_FIELDS))
+    telecaller_perf = _by_lead_count(attach(telecallers, cached('bh_dash:tc:v1', telecallers.values_list('id', flat=True),
+                                                               _telecaller_perf_counts), TELECALLER_PERF_FIELDS))
 
     # Recent Leads
     recent_leads = leads_qs.select_related(
