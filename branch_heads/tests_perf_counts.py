@@ -137,3 +137,19 @@ class BranchHeadDashboardTests(PerfCountsBase):
             self.client.get(url)
         # cached: 1 counselor + 3 telecaller GROUP BYs, and the cards (status, attended, RNR, follow-ups)
         self.assertEqual(len(cold.captured_queries) - len(warm.captured_queries), 8)
+
+
+class StaffListTests(PerfCountsBase):
+    def test_branch_heads_lists(self):
+        old = {u.id: (u.counselor_count, u.telecaller_count, u.lead_count) for u in User.objects.filter(
+            role=UserRole.BRANCH_HEAD).annotate(
+            counselor_count=Count('branch__users', filter=Q(branch__users__role=UserRole.COUNSELOR), distinct=True),
+            telecaller_count=Count('branch__users', filter=Q(branch__users__role=UserRole.TELECALLER), distinct=True),
+            lead_count=Count('branch_head_leads', filter=Q(branch_head_leads__is_deleted=False), distinct=True))}
+        self.assertEqual(old[self.bh.id], (3, 3, 12))
+        for user, url in ((self.admin, 'admin_branch_heads_list'), (self.sh, 'sales_head_branch_heads_list')):
+            r = self.assert_no_joined_distinct(reverse(url), user)
+            new = {h.id: (h.counselor_count, h.telecaller_count, h.lead_count) for h in r.context['page_obj']}
+            self.assertEqual(new, {k: old[k] for k in new}, url)
+            self.assertEqual(set(new), {self.bh.id, self.bh2.id})
+        self.assertContains(r, '<span class="badge badge-manager">3</span>', html=False)

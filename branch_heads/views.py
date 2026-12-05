@@ -70,16 +70,26 @@ def _list_queryset(branch_ids, search_query, status_filter, branch_filter):
     if branch_filter:
         qs = qs.filter(branch_id=branch_filter)
 
-    qs = qs.annotate(
-        counselor_count=Count(
-            'branch__users', filter=Q(branch__users__role=UserRole.COUNSELOR), distinct=True
-        ),
-        telecaller_count=Count(
-            'branch__users', filter=Q(branch__users__role=UserRole.TELECALLER), distinct=True
-        ),
-        lead_count=Count('branch_head_leads', filter=Q(branch_head_leads__is_deleted=False), distinct=True),
-    ).order_by('-date_joined')
-    return qs
+    # counselor / telecaller / lead counts: attach_branch_head_counts() on the displayed page only
+    # (was a join of branch users x branch head leads with COUNT(DISTINCT) on every count query).
+    return qs.order_by('-date_joined')
+
+
+def attach_branch_head_counts(page_obj):
+    """Counselors and telecallers in each branch head's branch, and their live leads; one GROUP BY each."""
+    heads = list(page_obj.object_list)
+    branch_ids = {h.branch_id for h in heads if h.branch_id}
+    by_branch = grouped(User.objects.filter(branch_id__in=branch_ids, role__in=[UserRole.COUNSELOR, UserRole.TELECALLER]),
+                        'branch_id', counselor_count=Count('id', filter=Q(role=UserRole.COUNSELOR)),
+                        telecaller_count=Count('id', filter=Q(role=UserRole.TELECALLER)))
+    leads = grouped(Lead.objects.filter(assigned_branch_head_id__in=[h.id for h in heads]), 'assigned_branch_head_id')
+    for h in heads:
+        row = by_branch.get(h.branch_id, {})
+        h.counselor_count = row.get('counselor_count', 0)
+        h.telecaller_count = row.get('telecaller_count', 0)
+        h.lead_count = leads.get(h.id, {}).get('n', 0)
+    page_obj.object_list = heads
+    return page_obj
 
 
 # ==========================================
@@ -100,7 +110,7 @@ def admin_branch_heads_list(request):
     inactive_count = branch_heads_qs.filter(is_active=False).count()
 
     paginator = Paginator(branch_heads_qs, 12)
-    page_obj = paginator.get_page(request.GET.get('page'))
+    page_obj = attach_branch_head_counts(paginator.get_page(request.GET.get('page')))
 
     return render(request, 'admin/branch_heads_list.html', {
         'page_obj': page_obj,
@@ -243,7 +253,7 @@ def sales_head_branch_heads_list(request):
     branch_heads_qs = _list_queryset(branch_ids, search_query, status_filter, branch_filter)
 
     paginator = Paginator(branch_heads_qs, 12)
-    page_obj = paginator.get_page(request.GET.get('page'))
+    page_obj = attach_branch_head_counts(paginator.get_page(request.GET.get('page')))
 
     return render(request, 'manager/branch_heads_list.html', {
         'page_obj': page_obj,
