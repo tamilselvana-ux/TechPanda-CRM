@@ -164,3 +164,11 @@ class StaffListTests(PerfCountsBase):
             new = {c.id: (c.telecaller_count, c.lead_count) for c in r.context['page_obj']}
             self.assertEqual(new, old, url)
             self.assertEqual(r.context['page_obj'].paginator.count, 3)
+
+    def test_sales_heads_list(self):
+        r = self.assert_no_joined_distinct(reverse('admin_managers_list'), self.admin)
+        self.assertEqual([m.id for m in r.context['page_obj']], [self.sh.id])
+        self.assertEqual((r.context['total_count'], r.context['active_count']), (1, 1))
+        r = self.client.get(reverse('admin_managers_list'), {'branch': str(self.br2.id)})
+        self.assertEqual([m.id for m in r.context['page_obj']], [self.sh.id])      # one row despite 2 access rows
+        self.assertEqual(r.context['total_count'], 1)

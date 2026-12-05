@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, time
 from django.utils import timezone
 from accounts.models import User, UserRole
 from accounts.permissions import admin_required, sales_head_required, get_accessible_branch_ids
-from branches.models import Branch
+from branches.models import Branch, SalesHeadBranchAccess
 from leads.models import Lead, LeadStatus
 from calls.models import CallHistory
 from followups.models import FollowUp, FollowUpStatus
@@ -46,18 +46,16 @@ def admin_managers_list(request):
 
     selected_branch = get_admin_selected_branch(request)
     if selected_branch:
-        managers_qs = managers_qs.filter(branch_access__branch=selected_branch)
+        managers_qs = managers_qs.filter(id__in=SalesHeadBranchAccess.objects.filter(
+            branch=selected_branch).values('sales_head_id'))
     elif branch_filter:
-        managers_qs = managers_qs.filter(branch_access__branch_id=branch_filter)
+        managers_qs = managers_qs.filter(id__in=SalesHeadBranchAccess.objects.filter(
+            branch_id=branch_filter).values('sales_head_id'))
 
-    managers_qs = managers_qs.annotate(
-        telecaller_count=Count(
-            'branch_access__branch__users',
-            filter=Q(branch_access__branch__users__role=UserRole.TELECALLER),
-            distinct=True
-        ),
-        lead_count=Count('manager_leads', filter=Q(manager_leads__is_deleted=False), distinct=True)
-    ).order_by('-date_joined').distinct()
+    # Branch filter as id IN (subquery): one row per sales head without DISTINCT. The telecaller / lead counts
+    # this page computed (a join of branch users x leads with COUNT(DISTINCT), on every count query) are never
+    # shown by its template, so they are gone.
+    managers_qs = managers_qs.order_by('-date_joined')
 
     total_count = managers_qs.count()
     active_count = managers_qs.filter(is_active=True).count()
